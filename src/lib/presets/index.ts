@@ -7,6 +7,7 @@
 import { circularOrbitVelocity } from "@/lib/utils/orbital-velocity";
 import { REAL_SOLAR_SYSTEM_PRESET } from "@/lib/data/solar-system";
 import { BLACK_HOLE_PRESETS } from "./black-holes";
+import { SATURN_RINGS_PRESET } from "./saturn-rings";
 import type { Preset } from "@/lib/stores/simulation-store";
 import type { CelestialBody } from "@/lib/physics/types";
 
@@ -49,6 +50,8 @@ function sunAndPlanet(): Preset {
 
   return {
     id: "sun-planet",
+    category: "orbits",
+    view: { radius: 23, elevation: 28 },
     name: "Sun & Planet",
     description: "The simplest two-body circular orbit.",
     state: { bodies, timeStep: 0.01, G, softening: 0.05 },
@@ -76,6 +79,9 @@ function binaryStar(): Preset {
 
   return {
     id: "binary-star",
+    category: "orbits",
+    view: { radius: 13, elevation: 34 },
+    stepsPerFrame: 3,
     name: "Binary Star",
     description: "Two stars orbiting their common center of mass.",
     state: { bodies, timeStep: 0.008, G, softening: 0.05 },
@@ -85,18 +91,28 @@ function binaryStar(): Preset {
 // ---------------------------------------------------------------------------
 // 3. Figure-8 — the Chenciner-Montgomery equal-mass three-body choreography.
 // ---------------------------------------------------------------------------
+/**
+ * The bodies pass within 0.69 of each other, so radii summing to 0.70 made
+ * them merge on the first pass and ended the choreography. This leaves a wide
+ * margin and still reads clearly at the scenario's framing.
+ */
+const FIGURE_EIGHT_RADIUS = 0.07;
+
 function figureEight(): Preset {
   const p1 = { x: 0.97000436, z: -0.24308753 };
   const v3 = { x: -0.93240737, z: -0.86473146 };
 
   const bodies: CelestialBody[] = [
-    { id: id("f8-a"), name: "Body A", mass: 1, position: { x: p1.x, y: 0, z: p1.z }, velocity: { x: -v3.x / 2, y: 0, z: -v3.z / 2 }, color: "#34d399", radius: 0.35 },
-    { id: id("f8-b"), name: "Body B", mass: 1, position: { x: -p1.x, y: 0, z: -p1.z }, velocity: { x: -v3.x / 2, y: 0, z: -v3.z / 2 }, color: "#a78bfa", radius: 0.35 },
-    { id: id("f8-c"), name: "Body C", mass: 1, position: { x: 0, y: 0, z: 0 }, velocity: { x: v3.x, y: 0, z: v3.z }, color: "#fb7185", radius: 0.35 },
+    { id: id("f8-a"), name: "Body A", mass: 1, position: { x: p1.x, y: 0, z: p1.z }, velocity: { x: -v3.x / 2, y: 0, z: -v3.z / 2 }, color: "#34d399", radius: FIGURE_EIGHT_RADIUS },
+    { id: id("f8-b"), name: "Body B", mass: 1, position: { x: -p1.x, y: 0, z: -p1.z }, velocity: { x: -v3.x / 2, y: 0, z: -v3.z / 2 }, color: "#a78bfa", radius: FIGURE_EIGHT_RADIUS },
+    { id: id("f8-c"), name: "Body C", mass: 1, position: { x: 0, y: 0, z: 0 }, velocity: { x: v3.x, y: 0, z: v3.z }, color: "#fb7185", radius: FIGURE_EIGHT_RADIUS },
   ];
 
   return {
     id: "figure-eight",
+    category: "orbits",
+    view: { radius: 1.35, elevation: 62, azimuth: 90 },
+    stepsPerFrame: 9,
     name: "Figure-8 Choreography",
     description: "Three equal masses tracing a closed figure-8 orbit.",
     state: { bodies, timeStep: 0.002, G: 1, softening: 0.01 },
@@ -135,6 +151,8 @@ function miniSolarSystem(): Preset {
 
   return {
     id: "mini-solar-system",
+    category: "orbits",
+    view: { radius: 34, elevation: 30 },
     name: "Mini Solar System",
     description: "A sun with four planets on circular orbits.",
     state: { bodies, timeStep: 0.006, G, softening: 0.05 },
@@ -191,9 +209,11 @@ function asteroidBelt(): Preset {
 
   return {
     id: "asteroid-belt",
+    category: "many-body",
+    view: { radius: 46, elevation: 34 },
     name: "Asteroid Belt",
     description:
-      "A sun, a Jupiter-analog at a=45, and 120 asteroids spanning the 3:1–2:1 resonances. Enable Show Resonances for the Kirkwood-gap histogram.",
+      "120 asteroids share a star with a Jupiter-like planet. Turn on Resonances in the View tab to look for the Kirkwood gaps its pull carves.",
     state: { bodies, timeStep: 0.006, G, softening: 0.1 },
   };
 }
@@ -206,50 +226,86 @@ function galaxyCollision(): Preset {
   const rng = mulberry32(2024);
   const bodies: CelestialBody[] = [];
 
-  function makeCluster(centerX: number, centerVz: number, coreMass: number, coreColor: string, starColor: string, count: number) {
-    const coreId = id("core");
+  function makeGalaxy(options: {
+    name: string;
+    centerX: number;
+    driftZ: number;
+    coreMass: number;
+    coreColor: string;
+    /** Star colours from the centre outwards. */
+    starColors: readonly string[];
+    count: number;
+    /** Tilt of the disk about the X axis, in radians. */
+    tilt: number;
+  }) {
+    const { name, centerX, driftZ, coreMass, coreColor, starColors, count, tilt } = options;
     bodies.push({
-      id: coreId,
-      name: `Core ${coreId}`,
+      id: id("core"),
+      name: `${name} core`,
       mass: coreMass,
       position: { x: centerX, y: 0, z: 0 },
-      velocity: { x: 0, y: 0, z: centerVz },
+      velocity: { x: 0, y: 0, z: driftZ },
       color: coreColor,
-      radius: 2.5,
+      radius: 1.3,
     });
 
+    const cosT = Math.cos(tilt);
+    const sinT = Math.sin(tilt);
     for (let i = 0; i < count; i++) {
       const angle = rng() * Math.PI * 2;
-      const radius = 4 + rng() * 12;
-      const orbitalSpeed = circularOrbitVelocity(coreMass, radius, G);
+      // Denser towards the centre, like a real disk.
+      const t = Math.pow(rng(), 1.35);
+      const radius = 3.5 + t * 15;
+      const speed = circularOrbitVelocity(coreMass, radius, G);
+      const u = radius * Math.cos(angle);
+      const v = radius * Math.sin(angle);
+      const vu = speed * Math.sin(angle);
+      const vv = -speed * Math.cos(angle);
+      const lift = (rng() - 0.5) * 0.8;
+      const band = Math.min(starColors.length - 1, Math.floor((t + (rng() - 0.5) * 0.3) * starColors.length));
       bodies.push({
         id: id("star"),
-        name: `Star ${i + 1}`,
+        name: `${name} star ${i + 1}`,
         mass: 0.05 + rng() * 0.15,
-        position: {
-          x: centerX + radius * Math.cos(angle),
-          y: (rng() - 0.5) * 1.5,
-          z: radius * Math.sin(angle),
-        },
-        velocity: {
-          x: orbitalSpeed * Math.sin(angle),
-          y: 0,
-          z: centerVz - orbitalSpeed * Math.cos(angle),
-        },
-        color: starColor,
-        radius: 0.12 + rng() * 0.08,
+        position: { x: centerX + u, y: v * sinT + lift * cosT, z: v * cosT - lift * sinT },
+        velocity: { x: vu, y: vv * sinT, z: driftZ + vv * cosT },
+        color: starColors[Math.max(0, band)]!,
+        radius: 0.05,
+        isLuminous: true,
       });
     }
   }
 
-  makeCluster(-40, 3, 4000, "#60a5fa", "#bfdbfe", 45);
-  makeCluster(40, -3, 3500, "#f97316", "#fed7aa", 45);
+  makeGalaxy({
+    name: "Blue",
+    centerX: -34,
+    driftZ: 2.4,
+    coreMass: 4000,
+    coreColor: "#cfe0ff",
+    starColors: ["#fff3dc", "#dbe7ff", "#a9c8ff", "#7fb0ff"],
+    count: 190,
+    tilt: 0.25,
+  });
+  makeGalaxy({
+    name: "Amber",
+    centerX: 34,
+    driftZ: -2.7,
+    coreMass: 3500,
+    coreColor: "#ffd9a0",
+    starColors: ["#fff0d0", "#ffd7a0", "#ffb066", "#ff8a5c"],
+    count: 170,
+    tilt: -0.75,
+  });
 
   return {
     id: "galaxy-collision",
+    category: "many-body",
+    view: { radius: 50, elevation: 42 },
+    stepsPerFrame: 2,
     name: "Galaxy Collision",
-    description: "Two star clusters of ~45 bodies each on a collision course.",
-    state: { bodies, timeStep: 0.004, G, softening: 0.3 },
+    description:
+      "Two disk galaxies, 362 bodies in all, fall past each other. Tides pull long tails out of both disks before the cores close in.",
+    state: { bodies, timeStep: 0.006, G, softening: 0.3 },
   };
 }
 
@@ -271,8 +327,11 @@ function mercuryPrecession(): Preset {
 
   return {
     id: "mercury-precession",
+    category: "relativity",
+    view: { radius: 19, elevation: 55 },
+    stepsPerFrame: 3,
     name: "Mercury Precession",
-    description: "An eccentric orbit (e≈0.2) with GR precession enabled — watch the ellipse slowly rotate.",
+    description: "An eccentric orbit (e≈0.2) under post-Newtonian gravity. The ellipse itself slowly rotates, the effect that gave Einstein his first test of general relativity.",
     state: { bodies, timeStep: 0.004, G, softening: 0.02 },
     enableGR: true,
     speedOfLight: 300,
@@ -285,6 +344,7 @@ export const PRESETS: Preset[] = [
   figureEight(),
   miniSolarSystem(),
   asteroidBelt(),
+  SATURN_RINGS_PRESET,
   galaxyCollision(),
   mercuryPrecession(),
   REAL_SOLAR_SYSTEM_PRESET,

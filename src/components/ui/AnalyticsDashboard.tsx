@@ -9,7 +9,7 @@
  * the physics cadence.
  */
 
-import { Download, Trash2, X } from "lucide-react";
+import { Download, Trash2 } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import {
   analyticsRecorder,
@@ -19,11 +19,12 @@ import {
   radialDensityProfile,
 } from "@/lib/analytics/recorder";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { useSampled } from "@/lib/utils/use-sampled";
+import { Dialog } from "./Dialog";
 import { CanvasChart, type ChartSeries } from "./CanvasChart";
 
 const REFRESH_MS = 400;
-const CHART_W = 430;
-const CHART_H = 190;
+const CHART_H = 210;
 
 function Panel({
   title,
@@ -36,8 +37,8 @@ function Panel({
 }) {
   return (
     <section className="rounded-lg border border-zinc-800 bg-zinc-950/70 p-3">
-      <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">{title}</h3>
-      <p className="mb-2 text-[10px] leading-snug text-zinc-500">{description}</p>
+      <h3 className="text-xs font-semibold text-zinc-300">{title}</h3>
+      <p className="mb-2 text-xs leading-snug text-zinc-500">{description}</p>
       {children}
     </section>
   );
@@ -46,7 +47,7 @@ function Panel({
 export function AnalyticsDashboard() {
   const open = useSimulationStore((s) => s.analyticsOpen);
   const setOpen = useSimulationStore((s) => s.setAnalyticsOpen);
-  const bodies = useSimulationStore((s) => s.system.bodies);
+  const bodies = useSampled((s) => s.system.bodies, 2);
   const selectedBodyId = useSimulationStore((s) => s.selectedBodyId);
   const [version, setVersion] = useState(0);
 
@@ -177,102 +178,96 @@ export function AnalyticsDashboard() {
   const selectedName = bodies.find((b) => b.id === selectedBodyId)?.name;
 
   return (
-    <div
-      className="pointer-events-auto absolute inset-0 z-40 overflow-y-auto bg-zinc-950/98 p-2 sm:p-4"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Analytics dashboard"
-    >
-      <div className="mb-3 flex items-center justify-between">
-        <h2 className="text-sm font-semibold text-zinc-100">Analytics</h2>
-        <div className="flex items-center gap-2">
-          <button
-            onClick={handleExport}
-            className="flex items-center gap-1.5 rounded bg-zinc-800 px-2.5 py-1.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
-          >
-            <Download size={12} />
+    <Dialog
+      title="Analytics"
+      onClose={() => setOpen(false)}
+      className="h-full max-w-[1400px]"
+      actions={
+        <>
+          <button type="button" onClick={handleExport} className="flex h-10 items-center gap-2 rounded-lg px-2.5 text-[13px] text-zinc-200 hover:bg-hover hover:text-white lg:h-9">
+            <Download size={16} />
             Export CSV
           </button>
           <button
+            type="button"
             onClick={() => {
               analyticsRecorder.clear();
               setVersion((v) => v + 1);
             }}
-            className="flex items-center gap-1.5 rounded bg-zinc-800 px-2.5 py-1.5 text-[11px] text-zinc-200 hover:bg-zinc-700"
+            className="flex h-10 items-center gap-2 rounded-lg px-2.5 text-[13px] text-zinc-200 hover:bg-hover hover:text-white lg:h-9"
           >
-            <Trash2 size={12} />
+            <Trash2 size={16} />
             Clear
           </button>
-          <button onClick={() => setOpen(false)} aria-label="Close analytics" className="rounded bg-zinc-800 p-1.5 text-zinc-300 hover:bg-zinc-700">
-            <X size={14} />
-          </button>
-        </div>
-      </div>
-
+        </>
+      }
+    >
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
       <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
         <Panel
           title="Energy conservation"
-          description="KE, PE, total energy and |L| against simulation time. A well-conserved run keeps TE and |L| flat — visible drift means the timestep is too large."
+          description="KE, PE, total energy and |L| against simulation time. A well-conserved run keeps TE and |L| flat; visible drift means the timestep is too large."
         >
-          <CanvasChart kind="line" series={energySeries} width={CHART_W} height={CHART_H} version={version} xLabel="t" yLabel="energy" includeZero />
+          <CanvasChart kind="line" series={energySeries} height={CHART_H} version={version} xLabel="t" yLabel="energy" includeZero />
         </Panel>
 
         <Panel
-          title={`Orbital elements${selectedName ? ` — ${selectedName}` : ""}`}
+          title={`Orbital elements${selectedName ? `: ${selectedName}` : ""}`}
           description={selectedName ? "Semi-major axis, eccentricity and inclination for the selected body. Secular trends show up as slow drift, resonances as oscillation." : "Select a body to record its orbital elements."}
         >
-          <CanvasChart kind="line" series={elementSeries} width={CHART_W} height={CHART_H} version={version} xLabel="t" emptyMessage="select a body to record elements" />
+          <CanvasChart kind="line" series={elementSeries} height={CHART_H} version={version} xLabel="t" emptyMessage="select a body to record elements" />
         </Panel>
 
         <Panel
           title="Pericenter / apocenter history"
           description="Min and max orbital distance over time. Under GR precession these stay level while the apsidal line rotates; under perturbation they breathe."
         >
-          <CanvasChart kind="line" series={apsisSeries} width={CHART_W} height={CHART_H} version={version} xLabel="t" yLabel="r" emptyMessage="select a bound body" />
+          <CanvasChart kind="line" series={apsisSeries} height={CHART_H} version={version} xLabel="t" yLabel="r" emptyMessage="select a bound body" />
         </Panel>
 
         <Panel
           title="Close encounters"
-          description="Closest pair separation per sample. Points inside the pair's Roche limit are red — those are the encounters that can shred a body."
+          description="Closest pair separation per sample. Points inside the pair's Roche limit are red: those encounters can shred a body."
         >
-          <CanvasChart kind="scatter" series={encounterSeries} width={CHART_W} height={CHART_H} version={version} xLabel="t" yLabel="min separation" />
+          <CanvasChart kind="scatter" series={encounterSeries} height={CHART_H} version={version} xLabel="t" yLabel="min separation" />
         </Panel>
 
         <Panel
           title="Mass distribution"
           description="Histogram of body masses on a log10 axis. Collisions merge bodies, so the distribution shifts rightward and thins over time."
         >
-          <CanvasChart kind="histogram" series={massSeries} width={CHART_W} height={CHART_H} version={version} xLabel="log10(mass)" yLabel="count" />
+          <CanvasChart kind="histogram" series={massSeries} height={CHART_H} version={version} xLabel="log10(mass)" yLabel="count" />
         </Panel>
 
         <Panel
           title="Velocity distribution"
           description="Speed histogram with a Maxwell-Boltzmann curve fitted to the same RMS speed. Agreement indicates the system has thermalized."
         >
-          <CanvasChart kind="histogram" series={velocitySeries} width={CHART_W} height={CHART_H} version={version} xLabel="|v|" yLabel="count" />
+          <CanvasChart kind="histogram" series={velocitySeries} height={CHART_H} version={version} xLabel="|v|" yLabel="count" />
         </Panel>
 
         <Panel
           title="Radial density profile"
-          description="Bodies per unit shell volume against distance from the primary — the shape that separates a flat Plummer core from a Hernquist cusp."
+          description="Bodies per unit shell volume against distance from the primary: the shape that separates a flat Plummer core from a Hernquist cusp."
         >
-          <CanvasChart kind="line" series={densitySeries} width={CHART_W} height={CHART_H} version={version} xLabel="r" yLabel="rho(r)" logY />
+          <CanvasChart kind="line" series={densitySeries} height={CHART_H} version={version} xLabel="r" yLabel="rho(r)" logY />
         </Panel>
 
         <Panel
           title="Pair correlation g(r)"
           description="Observed pair separations divided by the uniform-random expectation. g(r) > 1 means clustering at that scale; g(r) ≈ 1 means no structure."
         >
-          <CanvasChart kind="line" series={correlationSeries} width={CHART_W} height={CHART_H} version={version} xLabel="r" yLabel="g(r)" />
+          <CanvasChart kind="line" series={correlationSeries} height={CHART_H} version={version} xLabel="r" yLabel="g(r)" />
         </Panel>
       </div>
 
-      <p className="mt-3 text-[10px] text-zinc-600">
+      <p className="mt-3 text-xs text-zinc-500">
         Series are ring buffers capped at 10,000 points, sampled every{" "}
         {analyticsRecorder.sampleEvery} physics results. Drag to pan and scroll to zoom the
         time-series charts; double-click to reset. Close-encounter scanning is skipped above 300
         bodies, where the all-pairs sweep would cost more than the frame budget allows.
       </p>
-    </div>
+      </div>
+    </Dialog>
   );
 }

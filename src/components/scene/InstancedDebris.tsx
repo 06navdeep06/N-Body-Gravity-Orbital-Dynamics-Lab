@@ -32,7 +32,7 @@ import { useQualityPreset } from "@/lib/render/quality-preset";
 import { useA11yStore } from "@/lib/stores/a11y-store";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
 import { proceduralRockNormal } from "@/lib/textures/procedural";
-import { findBlackHoles } from "./BlackHole";
+import { findBlackHoles } from "./black-hole-geometry";
 
 /** Two silhouettes, alternating by instance, so the field is not one shape. */
 const SHAPE_COUNT = 2;
@@ -175,8 +175,8 @@ function DebrisMesh({
         : new THREE.IcosahedronGeometry(1, 0);
     // Flat-shaded facets need per-face normals, and the instanced attributes
     // have to live on the geometry that is actually drawn.
-    const geo = base.toNonIndexed();
-    base.dispose();
+    // (three's polyhedra already come unindexed.)
+    const geo = base as THREE.BufferGeometry;
     geo.computeVertexNormals();
     geo.setAttribute("aSeed", attributes.aSeed);
     geo.setAttribute("aShade", attributes.aShade);

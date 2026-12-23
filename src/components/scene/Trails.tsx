@@ -1,120 +1,140 @@
 "use client";
 
 /**
- * Renders every body's trail as line segments packed into one shared
- * BufferGeometry — a single draw call for all trails combined, instead of
- * one <Line> component per body. Capped at MAX_SEGMENTS total; if the
- * combined trail history would exceed that, each body's contribution is
- * downsampled evenly so no single body can starve the others.
+ * Every body's trail as screen-space ribbons in one instanced draw call.
  *
- * The buffers live behind a ref that's only ever touched inside
- * useEffect/useFrame (never during render) — both run after React's commit
- * phase, so mutating them there is the correct, sanctioned escape hatch for
- * imperative per-frame GPU buffer updates.
+ * Trails fade from the body backwards, which makes direction of motion
+ * readable in a still frame, and blend additively so crossing orbits build up
+ * light instead of hiding each other. The newest segment always reaches the
+ * body's live position: trail points are sampled less often than frames.
+ *
+ * Capped at MAX_SEGMENTS; past that each trail is thinned evenly so no single
+ * body can starve the others.
  */
 
-import { useFrame } from "@react-three/fiber";
-import { useEffect, useRef } from "react";
+import { useFrame, useThree } from "@react-three/fiber";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
+import { LineMaterial } from "three/examples/jsm/lines/LineMaterial.js";
+import { LineSegments2 } from "three/examples/jsm/lines/LineSegments2.js";
+import { LineSegmentsGeometry } from "three/examples/jsm/lines/LineSegmentsGeometry.js";
+import { colorBlindColor } from "@/lib/a11y/preferences";
 import { currentQualitySettings } from "@/lib/performance/profiler";
+import { useA11yStore } from "@/lib/stores/a11y-store";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
 
 const MAX_SEGMENTS = 20000;
+/** Trails of luminous swarms are short streaks; full ones would be fog. */
+const SWARM_POINTS = 16;
+const SWARM_BRIGHTNESS = 0.3;
 
-interface TrailBuffers {
-  positions: Float32Array;
-  colors: Float32Array;
-  geometry: THREE.BufferGeometry;
-}
+const color = new THREE.Color();
 
-function createTrailBuffers(): TrailBuffers {
-  const positions = new Float32Array(MAX_SEGMENTS * 2 * 3);
-  const colors = new Float32Array(MAX_SEGMENTS * 2 * 3);
-  const geometry = new THREE.BufferGeometry();
-  geometry.setAttribute("position", new THREE.BufferAttribute(positions, 3));
-  geometry.setAttribute("color", new THREE.BufferAttribute(colors, 3));
-  return { positions, colors, geometry };
+function createTrailObject(): LineSegments2 {
+  const geometry = new LineSegmentsGeometry();
+  geometry.setPositions(new Float32Array(MAX_SEGMENTS * 6));
+  geometry.setColors(new Float32Array(MAX_SEGMENTS * 6));
+  geometry.instanceCount = 0;
+  const material = new LineMaterial({
+    vertexColors: true,
+    transparent: true,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+    linewidth: 1.6,
+  });
+  const lines = new LineSegments2(geometry, material);
+  lines.frustumCulled = false;
+  lines.renderOrder = 4;
+  lines.raycast = () => {};
+  return lines;
 }
 
 export function Trails() {
-  const lineRef = useRef<THREE.LineSegments>(null);
-  const buffersRef = useRef<TrailBuffers | null>(null);
-  const showTrails = useSimulationStore((s) => s.showTrails);
+  const ref = useRef<LineSegments2>(null);
+  const lines = useMemo(() => createTrailObject(), []);
+  const size = useThree((s) => s.size);
+
+  useEffect(
+    () => () => {
+      lines.geometry.dispose();
+      lines.material.dispose();
+    },
+    [lines]
+  );
 
   useEffect(() => {
-    const buffers = createTrailBuffers();
-    buffersRef.current = buffers;
-    if (lineRef.current) lineRef.current.geometry = buffers.geometry;
-    return () => buffers.geometry.dispose();
-  }, []);
+    ref.current?.material.resolution.set(size.width, size.height);
+  }, [size]);
 
   useFrame(() => {
-    const line = lineRef.current;
-    const buffers = buffersRef.current;
-    if (!line || !buffers) return;
-    const { positions, colors, geometry } = buffers;
-
+    const object = ref.current;
+    if (!object) return;
+    const { trails, system, showTrails } = useSimulationStore.getState();
     if (!showTrails) {
-      geometry.setDrawRange(0, 0);
+      object.visible = false;
       return;
     }
 
-    // Auto quality scaling shortens trails first when frames get expensive.
-    const trailBudget = Math.max(
-      64,
-      Math.floor(MAX_SEGMENTS * currentQualitySettings().trailLengthFactor)
-    );
-    const { trails } = useSimulationStore.getState();
-    const { bodies } = useSimulationStore.getState().system;
-    const colorById = new Map(bodies.map((b) => [b.id, b.color] as const));
+    const colorBlind = useA11yStore.getState().colorBlindMode;
+    const budget = Math.floor(MAX_SEGMENTS * currentQualitySettings().trailLengthFactor);
+    const start = object.geometry.getAttribute("instanceStart") as THREE.InterleavedBufferAttribute;
+    const startColor = object.geometry.getAttribute(
+      "instanceColorStart"
+    ) as THREE.InterleavedBufferAttribute;
+    const positions = start.data.array as Float32Array;
+    const colors = startColor.data.array as Float32Array;
 
-    const entries = Object.entries(trails).filter(([, pts]) => pts.length >= 2);
-    const totalSegments = entries.reduce((sum, [, pts]) => sum + pts.length - 1, 0);
-    const budgetPerBody =
-      entries.length > 0 ? Math.max(2, Math.floor(trailBudget / entries.length) + 1) : 0;
+    let total = 0;
+    for (const body of system.bodies) {
+      const length = trails[body.id]?.length ?? 0;
+      total += body.isLuminous ? Math.min(length, SWARM_POINTS) : length;
+    }
+    const stride = Math.max(1, Math.ceil(total / budget));
 
-    let vertex = 0;
-    const c = new THREE.Color();
+    let n = 0;
+    for (const body of system.bodies) {
+      const points = trails[body.id];
+      if (!points || points.length === 0) continue;
+      const first = body.isLuminous ? Math.max(0, points.length - SWARM_POINTS) : 0;
+      const span = points.length - first;
+      const strength = body.isLuminous ? SWARM_BRIGHTNESS : 0.85;
+      color.set(colorBlind ? colorBlindColor(body.id) : body.color);
 
-    for (const [bodyId, pts] of entries) {
-      if (vertex >= trailBudget * 2) break;
-
-      c.set(colorById.get(bodyId) ?? "#888888");
-      // Downsample this body's trail to fit its share of the budget if the
-      // combined history across all bodies would overflow MAX_SEGMENTS.
-      const stride = totalSegments > trailBudget ? Math.ceil(pts.length / budgetPerBody) : 1;
-
-      for (let i = 0; i + stride < pts.length; i += stride) {
-        if (vertex >= trailBudget * 2 - 1) break;
-        const a = pts[i]!;
-        const b = pts[Math.min(i + stride, pts.length - 1)]!;
-
-        positions[vertex * 3] = a.x;
-        positions[vertex * 3 + 1] = a.y;
-        positions[vertex * 3 + 2] = a.z;
-        colors[vertex * 3] = c.r;
-        colors[vertex * 3 + 1] = c.g;
-        colors[vertex * 3 + 2] = c.b;
-        vertex++;
-
-        positions[vertex * 3] = b.x;
-        positions[vertex * 3 + 1] = b.y;
-        positions[vertex * 3 + 2] = b.z;
-        colors[vertex * 3] = c.r;
-        colors[vertex * 3 + 1] = c.g;
-        colors[vertex * 3 + 2] = c.b;
-        vertex++;
+      // Newest to oldest, starting at the body itself.
+      let ahead = body.position;
+      let fadeAhead = 1;
+      for (let i = points.length - 1; i >= first && n < budget; i -= stride) {
+        const point = points[i]!;
+        const fade = Math.pow((i - first) / span, 1.6);
+        const o = n * 6;
+        positions[o] = ahead.x;
+        positions[o + 1] = ahead.y;
+        positions[o + 2] = ahead.z;
+        positions[o + 3] = point.x;
+        positions[o + 4] = point.y;
+        positions[o + 5] = point.z;
+        const a = fadeAhead * strength;
+        const b = fade * strength;
+        colors[o] = color.r * a;
+        colors[o + 1] = color.g * a;
+        colors[o + 2] = color.b * a;
+        colors[o + 3] = color.r * b;
+        colors[o + 4] = color.g * b;
+        colors[o + 5] = color.b * b;
+        ahead = point;
+        fadeAhead = fade;
+        n++;
       }
     }
 
-    geometry.attributes.position!.needsUpdate = true;
-    geometry.attributes.color!.needsUpdate = true;
-    geometry.setDrawRange(0, vertex);
+    object.visible = n > 0;
+    object.geometry.instanceCount = n;
+    for (const { data } of [start, startColor]) {
+      data.clearUpdateRanges();
+      data.addUpdateRange(0, n * 6);
+      data.needsUpdate = true;
+    }
   });
 
-  return (
-    <lineSegments ref={lineRef}>
-      <lineBasicMaterial vertexColors transparent opacity={0.55} />
-    </lineSegments>
-  );
+  return <primitive ref={ref} object={lines} />;
 }

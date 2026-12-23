@@ -41,6 +41,13 @@ export interface CelestialBody {
    * shredding would cascade without bound).
    */
   isFragment?: boolean;
+  /**
+   * A self-luminous point source (a star in a galaxy), drawn as a glow rather
+   * than as a lit rock. An explicit `false` marks a body that dominates its
+   * system without being a star — Saturn among its rings — so the renderer
+   * doesn't take it for the light source. The physics ignores it either way.
+   */
+  isLuminous?: boolean;
 }
 
 export interface SystemState {

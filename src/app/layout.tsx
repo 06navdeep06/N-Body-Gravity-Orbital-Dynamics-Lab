@@ -14,28 +14,18 @@ const geistMono = Geist_Mono({
   subsets: ["latin"],
 });
 
+const title = "N-Body Orbital Dynamics Lab";
+const description =
+  "Watch black holes bend light, galaxies collide and planets fall around their stars. A gravity simulator that runs in your browser.";
+
+// Icons and the share image come from the files beside this one, which Next
+// links with the deployment's base path; hand-written "/icon.png" would not be.
 export const metadata: Metadata = {
-  title: "N-Body Orbital Dynamics Lab",
-  description: "A 3D N-body gravitational simulation and orbital dynamics lab.",
-  icons: {
-    icon: [
-      { url: "/textures/logo.png", type: "image/png" },
-      { url: "/logo.png", type: "image/png" },
-    ],
-    shortcut: "/textures/logo.png",
-    apple: "/textures/logo.png",
-  },
-  openGraph: {
-    title: "N-Body Orbital Dynamics Lab",
-    description: "A 3D N-body gravitational simulation and orbital dynamics lab.",
-    images: [{ url: "/textures/logo.png", width: 512, height: 512, alt: "N-Body Dynamics Logo" }],
-  },
-  twitter: {
-    card: "summary",
-    title: "N-Body Orbital Dynamics Lab",
-    description: "A 3D N-body gravitational simulation and orbital dynamics lab.",
-    images: ["/textures/logo.png"],
-  },
+  metadataBase: new URL(process.env.NEXT_PUBLIC_SITE_URL ?? "https://06navdeep06.github.io"),
+  title,
+  description,
+  openGraph: { title, description, type: "website" },
+  twitter: { card: "summary_large_image", title, description },
 };
 
 /**
@@ -48,7 +38,7 @@ export const viewport: Viewport = {
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",
-  themeColor: "#000000",
+  themeColor: "#020306",
 };
 
 export default function RootLayout({

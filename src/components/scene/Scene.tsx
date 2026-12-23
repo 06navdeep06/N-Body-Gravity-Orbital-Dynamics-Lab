@@ -20,11 +20,12 @@ export function Scene({ children }: { children: ReactNode }) {
     <Canvas
       // preserveDrawingBuffer lets export.ts read pixels back for PNG
       // screenshots and WebM capture; slight perf cost, worth it here.
-      gl={{ antialias: true, preserveDrawingBuffer: true }}
+      gl={{ antialias: true, preserveDrawingBuffer: true, powerPreference: "high-performance" }}
+      dpr={[1, features.maxPixelRatio]}
       // Shadow maps are a Cinematic-tier cost — six cube faces for the star's
       // point light, plus a depth pass per shadow-casting shell. Map size is
       // set per-light in <StarLight />.
-      shadows={features.dynamicShadows ? "soft" : false}
+      shadows={features.dynamicShadows ? "percentage" : false}
       onCreated={({ gl }) => {
         setGlCanvas(gl.domElement);
         // The post-processing composer overrides this while it is mounted;
@@ -34,7 +35,7 @@ export function Scene({ children }: { children: ReactNode }) {
       }}
     >
       <XR store={xrStore}>
-        <color attach="background" args={["#03040a"]} />
+        <color attach="background" args={["#020306"]} />
         {/* Key light follows the system's dominant star when there is one,
             and falls back to the fixed directional light when there is not. */}
         <StarLight />

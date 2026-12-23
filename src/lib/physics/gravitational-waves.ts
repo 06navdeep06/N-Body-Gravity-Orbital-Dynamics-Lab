@@ -158,6 +158,12 @@ export class GwAnalyser {
     const binary = detectBinary(state.bodies);
     if (!binary) return null;
 
+    // Time running backwards means a new scenario or a timeline scrub; a
+    // difference taken across that seam would be a spurious spike.
+    const last = this.history[this.history.length - 1];
+    if (last && time < last.time) this.reset();
+    else if (last && time === last.time) return null;
+
     this.history.push({ Q: quadrupoleMoment(state.bodies), time });
     if (this.history.length > this.maxHistory) this.history.shift();
     if (this.history.length < 3) return null;
@@ -166,9 +172,17 @@ export class GwAnalyser {
     const newest = this.history[n - 1]!;
     const mid = this.history[n - 2]!;
     const older = this.history[n - 3]!;
-    // Uniform-step central second difference; dt is the mean sample spacing.
-    const dt = (newest.time - older.time) / 2;
-    if (dt <= 0) return null;
+    // Newton divided differences rather than the uniform-step stencil: the
+    // batch size follows wall-clock time, so sample spacing is not constant
+    // and the uniform formula would turn that jitter into fake strain.
+    const second = (
+      a: { Q: Tensor3; time: number },
+      b: { Q: Tensor3; time: number },
+      d: { Q: Tensor3; time: number },
+      k: number
+    ): number =>
+      ((d.Q[k]! - b.Q[k]!) / (d.time - b.time) - (b.Q[k]! - a.Q[k]!) / (b.time - a.time)) /
+      (d.time - a.time);
 
     const c = this.speedOfLight;
     const D = this.observerDistance;
@@ -176,7 +190,7 @@ export class GwAnalyser {
 
     const Qddot = new Float64Array(9);
     for (let k = 0; k < 9; k++) {
-      Qddot[k] = (newest.Q[k]! - 2 * mid.Q[k]! + older.Q[k]!) / (dt * dt);
+      Qddot[k] = 2 * second(older, mid, newest, k);
     }
 
     // Observer looking down +Y (the orbital-plane normal for these presets),
@@ -188,12 +202,12 @@ export class GwAnalyser {
     let luminosity = 0;
     if (n >= 4) {
       const oldest = this.history[n - 4]!;
-      const h = (newest.time - oldest.time) / 3;
-      if (h > 0) {
+      const span = newest.time - oldest.time;
+      if (span > 0) {
         let sumSq = 0;
         for (let k = 0; k < 9; k++) {
           const Qdddot =
-            (newest.Q[k]! - 3 * mid.Q[k]! + 3 * older.Q[k]! - oldest.Q[k]!) / h ** 3;
+            (6 * (second(older, mid, newest, k) - second(oldest, older, mid, k))) / span;
           sumSq += Qdddot * Qdddot;
         }
         luminosity = (G / (5 * c ** 5)) * sumSq;

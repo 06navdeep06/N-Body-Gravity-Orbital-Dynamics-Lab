@@ -88,7 +88,11 @@ const fragmentShader = /* glsl */ `
     vec3 scattering = uRayleighColor * fresnel + uMieColor * mie * fresnel;
     scattering *= lit * uIntensity * uThickness;
 
-    float alpha = clamp(fresnel * uThickness * lit, 0.0, 1.0);
+    // Thins to nothing at the shell's own edge. The planet's limb sits at
+    // facing = sqrt(1 - 1/1.035^2) = 0.26, so the fade lies wholly outside it.
+    float edge = smoothstep(0.0, 0.26, facing);
+    scattering *= edge;
+    float alpha = clamp(fresnel * uThickness * lit * edge, 0.0, 1.0);
     if (alpha < 0.003) discard;
 
     gl_FragColor = vec4(scattering, alpha);

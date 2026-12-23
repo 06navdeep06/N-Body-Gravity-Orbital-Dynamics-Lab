@@ -2,7 +2,7 @@
 
 /**
  * Reusable hover-card tooltip for numeric physics quantities shown
- * elsewhere in the UI (EnergyDashboard, BodyInspector, ...) — explains
+ * elsewhere in the UI (Transport, BodyTab) that explains
  * what a value means and its units on hover.
  */
 
@@ -37,12 +37,15 @@ export function PhysicsTooltip({ term, children }: { term: PhysicsTerm; children
   return (
     <span
       className="relative inline-flex cursor-help items-center"
+      tabIndex={0}
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
+      onFocus={() => setHovered(true)}
+      onBlur={() => setHovered(false)}
     >
       {children}
       {hovered && (
-        <span className="pointer-events-none absolute bottom-full left-1/2 z-50 mb-1.5 w-52 -translate-x-1/2 rounded-md border border-zinc-700 bg-zinc-900 p-2 text-[10px] font-sans font-normal normal-case leading-snug text-zinc-200 shadow-xl">
+        <span className="pointer-events-none absolute bottom-full left-0 z-50 mb-1.5 w-52 rounded-md border border-zinc-700 bg-zinc-900 p-2 text-xs font-sans font-normal normal-case leading-snug text-zinc-200 shadow-xl">
           {description}
         </span>
       )}

@@ -1,47 +1,40 @@
 "use client";
 
 /**
- * Translucent wireframe sphere around each orbiting body at its Hill
- * radius — the region where the body's own gravity dominates its primary's.
+ * The outline of each body's Hill sphere, inside which it can hold on to
+ * moons of its own. Drawn as the silhouette the sphere would have.
  */
 
-import { useMemo } from "react";
+import * as THREE from "three";
+import { dominantBody, inferPrimaryBody } from "@/lib/physics/orbital-elements";
 import { hillSphereRadius } from "@/lib/physics/tidal";
-import { inferPrimaryBody } from "@/lib/physics/orbital-elements";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { LineLayer, type Pen } from "./LineLayer";
 
 const MAX_SPHERES = 40;
+const SEGMENTS = 96;
+
+const right = new THREE.Vector3();
+const up = new THREE.Vector3();
+const forward = new THREE.Vector3();
+
+function drawSpheres(pen: Pen, camera: THREE.Camera): void {
+  const { bodies } = useSimulationStore.getState().system;
+  const primary = inferPrimaryBody(bodies);
+  if (!primary) return;
+  camera.matrixWorld.extractBasis(right, up, forward);
+  bodies
+    .filter((b) => b.id !== primary.id)
+    .slice(0, MAX_SPHERES)
+    .forEach((body) => {
+      const radius = hillSphereRadius(body, dominantBody(body, bodies, primary));
+      if (radius <= 0) return;
+      pen.color(body.color, 0.75);
+      pen.circle(body.position, radius, right, up, SEGMENTS, true);
+    });
+}
 
 export function HillSphere() {
   const show = useSimulationStore((s) => s.showHillSpheres);
-  const bodies = useSimulationStore((s) => s.system.bodies);
-
-  const spheres = useMemo(() => {
-    if (!show) return [];
-    const primary = inferPrimaryBody(bodies);
-    if (!primary) return [];
-    return bodies
-      .filter((b) => b.id !== primary.id)
-      .slice(0, MAX_SPHERES)
-      .map((body) => ({
-        id: body.id,
-        color: body.color,
-        position: body.position,
-        radius: hillSphereRadius(body, primary),
-      }))
-      .filter((s) => s.radius > 0);
-  }, [show, bodies]);
-
-  if (!show) return null;
-
-  return (
-    <>
-      {spheres.map((s) => (
-        <mesh key={s.id} position={[s.position.x, s.position.y, s.position.z]}>
-          <sphereGeometry args={[s.radius, 20, 14]} />
-          <meshBasicMaterial color={s.color} wireframe transparent opacity={0.1} depthWrite={false} />
-        </mesh>
-      ))}
-    </>
-  );
+  return show ? <LineLayer capacity={(MAX_SPHERES * SEGMENTS) / 2} draw={drawSpheres} /> : null;
 }

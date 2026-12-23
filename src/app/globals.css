@@ -1,64 +1,230 @@
 @import "tailwindcss";
 
-:root {
-  --background: #ffffff;
-  --foreground: #171717;
+/* ---------------------------------------------------------------------------
+   Tokens
+
+   One accent, a vermilion borrowed from illuminated telescope reticles: it
+   marks what is selected or switched on, and nothing else. It is also a hue
+   the scenes themselves rarely use, so chrome never reads as part of the sky.
+
+   Tailwind's `zinc` and `sky` ramps are redefined rather than left alone, so
+   every panel draws from the same neutrals and the same accent.
+   ------------------------------------------------------------------------ */
+
+@theme {
+  --color-zinc-50: #faf9f7;
+  --color-zinc-100: #eceae5;
+  --color-zinc-200: #dad7d1;
+  --color-zinc-300: #c3c0b9;
+  --color-zinc-400: #a9a69f;
+  /* 500 and 600 are used for text: both clear 4.5:1 on the panel colour. */
+  --color-zinc-500: #96938c;
+  --color-zinc-600: #827f79;
+  --color-zinc-700: #393b42;
+  --color-zinc-800: #25272e;
+  --color-zinc-900: #17191e;
+  --color-zinc-950: #0d0e12;
+
+  --color-sky-100: #ffe4d8;
+  --color-sky-200: #ffd0ba;
+  --color-sky-300: #ffb494;
+  --color-sky-400: #ff9569;
+  --color-sky-500: #ff7a45;
+  --color-sky-600: #c4481b;
+  --color-sky-700: #97360f;
+  --color-sky-950: #2c140a;
+
+  --color-panel: rgb(13 14 18 / 0.88);
+  --color-line: rgb(255 255 255 / 0.09);
+  --color-hover: rgb(255 255 255 / 0.07);
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --font-sans: var(--font-geist-sans), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, monospace;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
-  }
+:root {
+  color-scheme: dark;
+  accent-color: var(--color-sky-500);
+  scrollbar-color: var(--color-zinc-700) transparent;
+  scrollbar-width: thin;
 }
 
 body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+  background: #020306;
+  color: var(--color-zinc-100);
+  font-family: var(--font-sans);
+  font-variant-numeric: tabular-nums;
+  overscroll-behavior: none;
+}
+
+::selection {
+  background: var(--color-sky-600);
+  color: #fff;
+}
+
+/* ---------------------------------------------------------------------------
+   Shared pieces
+   ------------------------------------------------------------------------ */
+
+@utility panel {
+  background: var(--color-panel);
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  /* Blur has a job here: stars moving under small text make it unreadable. */
+  backdrop-filter: blur(14px);
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.38);
+}
+
+@utility scrim-top {
+  background: linear-gradient(to bottom, rgb(2 3 6 / 0.72), transparent);
+}
+
+/* Sliders. `--fill` is set by <Slider>; plain ranges simply show no fill. */
+input[type="range"] {
+  appearance: none;
+  height: 20px;
+  background: transparent;
+  cursor: pointer;
+}
+input[type="range"]::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--color-zinc-300) var(--fill, 0%),
+    var(--color-zinc-700) var(--fill, 0%)
+  );
+}
+input[type="range"]::-moz-range-track {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--color-zinc-700);
+}
+input[type="range"]::-moz-range-progress {
+  height: 3px;
+  border-radius: 2px;
+  background: var(--color-zinc-300);
+}
+input[type="range"]::-webkit-slider-thumb {
+  appearance: none;
+  width: 14px;
+  height: 14px;
+  margin-top: -5.5px;
+  border-radius: 50%;
+  background: var(--color-zinc-100);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 0.6);
+  transition: transform 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+input[type="range"]::-moz-range-thumb {
+  width: 14px;
+  height: 14px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--color-zinc-100);
+}
+input[type="range"]:hover::-webkit-slider-thumb {
+  transform: scale(1.15);
+}
+input[type="range"]:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+
+/* Number fields carry their own step semantics; the spinner is just noise. */
+input[type="number"] {
+  appearance: textfield;
+}
+input[type="number"]::-webkit-inner-spin-button {
+  display: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Labels drawn over the scene (created in BodyLabels.tsx)
+   ------------------------------------------------------------------------ */
+
+.body-label {
+  position: absolute;
+  top: 0;
+  left: 0;
+  padding: 1px 4px;
+  font-size: 12px;
+  line-height: 16px;
+  white-space: nowrap;
+  color: var(--color-zinc-200);
+  text-shadow:
+    0 0 3px #000,
+    0 1px 2px #000;
+  cursor: pointer;
+  transition: opacity 160ms ease-out;
+  will-change: transform;
+}
+.body-label:hover {
+  color: #fff;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.body-label[data-selected="true"] {
+  color: var(--color-sky-400);
+}
+
+.body-reticle {
+  position: absolute;
+  top: 0;
+  left: 0;
+  opacity: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--color-sky-500);
+  /* Four arcs, like the graticule in an eyepiece, rather than a full ring. */
+  mask: conic-gradient(
+    from 20deg,
+    #000 0 50deg,
+    transparent 0 90deg,
+    #000 0 140deg,
+    transparent 0 180deg,
+    #000 0 230deg,
+    transparent 0 270deg,
+    #000 0 320deg,
+    transparent 0
+  );
+  pointer-events: none;
+  will-change: transform;
+}
+
+@keyframes sheet-in {
+  from {
+    transform: translateY(24px);
+    opacity: 0;
+  }
+}
+@keyframes slide-from-left {
+  from {
+    transform: translateX(-20px);
+    opacity: 0;
+  }
+}
+@keyframes slide-from-right {
+  from {
+    transform: translateX(20px);
+    opacity: 0;
+  }
 }
 
 /* ---------------------------------------------------------------------------
    Accessibility
    ------------------------------------------------------------------------ */
 
-/*
-  Visually hidden but still exposed to assistive technology. `display: none`
-  or `visibility: hidden` would remove it from the accessibility tree, which
-  defeats the point of a live region.
-*/
-.sr-only {
-  position: absolute;
-  width: 1px;
-  height: 1px;
-  padding: 0;
-  margin: -1px;
-  overflow: hidden;
-  clip: rect(0, 0, 0, 0);
-  white-space: nowrap;
-  border-width: 0;
-}
-
-/* Visible focus ring on every interactive element, for keyboard users. */
 :where(button, a, input, select, textarea, [tabindex]):focus-visible {
-  outline: 2px solid #38bdf8;
+  outline: 2px solid var(--color-sky-400);
   outline-offset: 2px;
-  border-radius: 3px;
 }
 
 /*
   Reduced motion: suppress incidental UI animation and transitions. The
-  simulation itself keeps running — the orbital motion is the content, not
-  decoration, and freezing it would remove the thing the user came for.
-  Scene-level effects (trails, particles, flares) are disabled separately in
-  the render components, which read the same preference.
+  simulation itself is the content, not decoration — it starts paused for these
+  visitors and runs when they press Play. Scene-level effects read the same
+  preference in the render components.
 */
 :root[data-reduced-motion="true"] *,
 :root[data-reduced-motion="true"] *::before,
@@ -69,31 +235,18 @@ body {
   scroll-behavior: auto !important;
 }
 
-/*
-  High contrast: drop the translucent glassmorphism panels for solid
-  backgrounds, and thicken borders. Backdrop blur over a moving 3D scene is
-  precisely what makes low-vision reading hardest here.
-*/
+/* High contrast: solid panels, visible edges, brighter secondary text. */
 :root[data-high-contrast="true"] {
-  --panel-bg: #000000;
-  --panel-border: #ffffff;
+  --color-panel: #000;
+  --color-line: #fff;
+  --color-zinc-400: #e4e4e7;
+  --color-zinc-500: #e4e4e7;
+  --color-zinc-600: #d4d4d8;
+  --color-zinc-700: #a1a1aa;
+  --color-zinc-900: #000;
+  --color-zinc-950: #000;
 }
-
-:root[data-high-contrast="true"] [class*="bg-zinc-9"],
-:root[data-high-contrast="true"] [class*="bg-zinc-950"] {
-  background-color: #000000 !important;
-}
-
+:root[data-high-contrast="true"] .panel,
 :root[data-high-contrast="true"] [class*="backdrop-blur"] {
   backdrop-filter: none !important;
-}
-
-:root[data-high-contrast="true"] [class*="border-zinc-"] {
-  border-color: #ffffff !important;
-  border-width: 2px !important;
-}
-
-:root[data-high-contrast="true"] [class*="text-zinc-5"],
-:root[data-high-contrast="true"] [class*="text-zinc-6"] {
-  color: #e4e4e7 !important;
 }

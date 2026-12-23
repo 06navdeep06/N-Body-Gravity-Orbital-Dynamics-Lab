@@ -1,63 +1,61 @@
 "use client";
 
-/** Keyboard shortcut reference, toggled with `?` (or Shift+/), closed with Esc. */
+/** Keyboard reference, opened with `?`. */
 
-import { useEffect, useState } from "react";
-import { PRESETS } from "@/lib/presets";
+import { useEffect, useRef } from "react";
+import { useUiStore } from "@/lib/stores/ui-store";
 
 const SHORTCUTS: [string, string][] = [
-  ["Space", "Play / pause"],
-  ["R", "Reset current preset"],
-  ["G", "Toggle spacetime grid"],
-  ["T", "Toggle trails"],
-  ["N", "Toggle resonances"],
-  ["W", "Toggle GW strain"],
-  [`1–${PRESETS.length}`, "Load preset"],
-  ["Esc", "Deselect body / close dialogs"],
-  ["Delete", "Remove selected body"],
-  ["Shift + drag", "Launch a new body (slingshot)"],
-  ["?", "Toggle this cheatsheet"],
+  ["Space", "Play or pause"],
+  ["R", "Restart the scenario"],
+  [", / .", "Slower or faster"],
+  ["S", "Scenarios"],
+  ["1 to 9", "Open a scenario by number"],
+  ["C", "Controls"],
+  ["A", "Add a body"],
+  ["Shift + drag", "Throw a new body into the scene"],
+  ["F", "Follow the selected body"],
+  ["Delete", "Remove the selected body"],
+  ["T", "Trails"],
+  ["L", "Names"],
+  ["G", "Spacetime grid"],
+  ["N", "Resonances"],
+  ["W", "Gravitational waves"],
+  ["H", "Hide everything but the scene"],
+  ["Esc", "Close, then deselect"],
 ];
 
 export function ShortcutsCheatsheet() {
-  const [open, setOpen] = useState(false);
+  const open = useUiStore((s) => s.shortcutsOpen);
+  const setOpen = useUiStore((s) => s.setShortcutsOpen);
+  const ref = useRef<HTMLDialogElement>(null);
 
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLElement && ["INPUT", "TEXTAREA", "SELECT"].includes(e.target.tagName)) return;
-      if (e.key === "?") setOpen((v) => !v);
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
-
-  if (!open) return null;
+    if (open) ref.current?.showModal();
+    else ref.current?.close();
+  }, [open]);
 
   return (
-    <div
-      className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center bg-black/60"
-      onClick={() => setOpen(false)}
+    <dialog
+      ref={ref}
+      aria-label="Keyboard shortcuts"
+      onClose={() => setOpen(false)}
+      onClick={(event) => event.target === event.currentTarget && setOpen(false)}
+      className="panel m-auto w-[min(26rem,calc(100vw-2rem))] p-0 text-zinc-100 backdrop:bg-black/50"
     >
-      <div
-        className="w-80 rounded-lg border border-zinc-700 bg-zinc-950 p-4 shadow-2xl"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="mb-3 flex items-center gap-2 border-b border-zinc-800 pb-2">
-          <img src="/textures/logo.png" alt="Logo" className="h-5 w-5 object-contain" />
-          <h3 className="text-sm font-semibold text-zinc-100">Keyboard Shortcuts</h3>
-        </div>
-        <div className="space-y-1.5">
-          {SHORTCUTS.map(([key, desc]) => (
-            <div key={key} className="flex items-center justify-between text-xs">
-              <kbd className="rounded border border-zinc-600 bg-zinc-800 px-1.5 py-0.5 font-mono text-[10px] text-zinc-200">
-                {key}
-              </kbd>
-              <span className="text-zinc-400">{desc}</span>
+      <div className="p-5">
+        <h2 className="mb-3 text-base font-semibold text-white">Keyboard shortcuts</h2>
+        <dl className="space-y-1.5 text-[13px]">
+          {SHORTCUTS.map(([keys, action]) => (
+            <div key={keys} className="flex items-baseline justify-between gap-6">
+              <dt className="text-zinc-300">{action}</dt>
+              <dd>
+                <kbd className="rounded bg-zinc-800 px-1.5 py-0.5 font-sans text-xs text-zinc-100">{keys}</kbd>
+              </dd>
             </div>
           ))}
-        </div>
+        </dl>
       </div>
-    </div>
+    </dialog>
   );
 }

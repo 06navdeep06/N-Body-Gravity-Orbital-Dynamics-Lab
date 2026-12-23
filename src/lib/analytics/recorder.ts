@@ -6,7 +6,7 @@
  * ring buffer capped at MAX_POINTS; once full, the oldest sample is dropped.
  */
 
-import { computeOrbitalElements, inferPrimaryBody } from "@/lib/physics/orbital-elements";
+import { computeOrbitalElements, inferPrimaryBody, zUp } from "@/lib/physics/orbital-elements";
 import { rocheLimit } from "@/lib/physics/tidal";
 import type { EnergyMetrics, SystemState } from "@/lib/physics/types";
 
@@ -123,7 +123,7 @@ class AnalyticsRecorder {
     if (selectedBodyId && primary && selectedBodyId !== primary.id) {
       const body = state.bodies.find((b) => b.id === selectedBodyId);
       if (body) {
-        const elements = computeOrbitalElements(body, primary, state.G);
+        const elements = computeOrbitalElements(zUp(body), zUp(primary), state.G);
         if (elements) {
           this.push("semiMajorAxis", { t: time, value: elements.semiMajorAxis });
           this.push("eccentricity", { t: time, value: elements.eccentricity });

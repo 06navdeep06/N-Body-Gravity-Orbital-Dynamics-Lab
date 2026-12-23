@@ -1,7 +1,7 @@
 "use client";
 
 /**
- * A single celestial body drawn as stacked shells.
+ * A planet or moon drawn as stacked shells. (Stars are `<StarBody />`.)
  *
  *   r × 1.000   surface   PBR sphere: albedo + normal (topography) + roughness
  *   r × 1.015   clouds    alpha-mapped shell, counter-rotating, casts shadows
@@ -32,7 +32,6 @@ import type { RenderFeatures } from "@/lib/render/quality-preset";
 import { useA11yStore } from "@/lib/stores/a11y-store";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
 import { useBodyTextures, type BodyRenderProfile } from "@/lib/textures/texture-library";
-import { registerStarMesh, unregisterStarMesh } from "@/lib/render/star-registry";
 
 /** Radians/second the surface spins. Cosmetic — the physics has no spin state. */
 const SURFACE_SPIN = 0.05;
@@ -105,24 +104,13 @@ export function PhotorealisticBody({
   const ringRef = useRef<THREE.Mesh>(null);
 
   const colorBlindMode = useA11yStore((s) => s.colorBlindMode);
-  const textures = useBodyTextures(body, profile, features.pbrMaterials);
+  const textures = useBodyTextures(profile, features.pbrMaterials);
 
   const segments = features.featuredSegments;
-  const isStar = profile.kind === "star";
 
   // Colour-blind mode remaps body colours to Okabe-Ito; the PBR path has to
   // honour it too or the two renderers disagree about what colour a body is.
   const tint = colorBlindMode ? colorBlindColor(body.id) : body.color;
-
-  /**
-   * Star surfaces are pushed above 1.0 deliberately.
-   *
-   * The bloom pass isolates emitters with a luminance threshold just over
-   * unity (see CinematicPipeline). An unlit material clamped at the body's
-   * own colour never crosses it, so without this boost the one object in the
-   * scene that most needs to glow is the one that does not.
-   */
-  const starColor = useMemo(() => new THREE.Color(tint).multiplyScalar(2.2), [tint]);
 
   const geometries = useMemo(() => {
     const surface = new THREE.SphereGeometry(1, segments, Math.max(12, Math.round(segments / 2)));
@@ -170,16 +158,6 @@ export function PhotorealisticBody({
 
   useEffect(() => () => ringDepthMaterial?.dispose(), [ringDepthMaterial]);
   useEffect(() => () => cloudDepthMaterial?.dispose(), [cloudDepthMaterial]);
-
-  // The god-ray pass needs the actual mesh of the light source to build its
-  // occlusion mask, so a star publishes its surface mesh for the pipeline.
-  useEffect(() => {
-    if (!isStar) return;
-    const mesh = surfaceRef.current;
-    if (!mesh) return;
-    registerStarMesh(body.id, mesh);
-    return () => unregisterStarMesh(body.id);
-  }, [isStar, body.id]);
 
   const scratch = useMemo(
     () => ({ position: new THREE.Vector3(), lightDirection: new THREE.Vector3() }),
@@ -238,20 +216,14 @@ export function PhotorealisticBody({
         ref={surfaceRef}
         geometry={geometries.surface}
         scale={displayRadius}
-        castShadow={castShadow && !isStar}
-        receiveShadow={receiveShadow && !isStar}
+        castShadow={castShadow}
+        receiveShadow={receiveShadow}
         onClick={handleClick}
       >
-        {isStar ? (
-          // A star is its own light source; shading it would darken the limb
-          // of the very object lighting the scene.
-          <meshBasicMaterial
-            map={textures.map ?? undefined}
-            color={starColor}
-            toneMapped={false}
-          />
-        ) : (
           <meshPhysicalMaterial
+            // Textures arrive after the first frame, and a compiled material
+            // ignores maps it was built without: start a new one instead.
+            key={[textures.map, textures.normalMap, textures.roughnessMap].map((m) => (m ? 1 : 0)).join("")}
             map={textures.map ?? undefined}
             normalMap={textures.normalMap ?? undefined}
             roughnessMap={textures.roughnessMap ?? undefined}
@@ -261,15 +233,14 @@ export function PhotorealisticBody({
             // distinguishable is the whole point of that mode, and it is worth
             // more than the texture fidelity the multiply costs.
             color={colorBlindMode || !textures.map ? tint : "#ffffff"}
-            roughness={textures.roughnessMap ? 1 : 0.62}
+            roughness={textures.roughnessMap ? 1 : 0.92}
             metalness={profile.metalness}
             // Sharpens the ocean glint the roughness map sets up. Costs a
             // second specular lobe, which is why it is cinematic-only.
-            clearcoat={features.atmosphere && profile.kind === "terrestrial" ? 0.35 : 0}
+            clearcoat={features.atmosphere && profile.surface.style === "ocean" ? 0.3 : 0}
             clearcoatRoughness={0.25}
             normalScale={new THREE.Vector2(0.85, 0.85)}
           />
-        )}
       </mesh>
 
       {/* --- Cloud shell ------------------------------------------------ */}

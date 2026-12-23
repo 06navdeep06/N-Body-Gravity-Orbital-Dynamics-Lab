@@ -41,7 +41,7 @@ export function dominantStar(bodies: CelestialBody[]): CelestialBody | null {
   for (const body of bodies) {
     // Black holes emit nothing; their accretion disk is drawn separately and
     // treating one as a key light would flood the scene from a black object.
-    if (body.isBlackHole || body.isFragment) continue;
+    if (body.isBlackHole || body.isFragment || body.isLuminous === false) continue;
     if (!body.isFixed && body.mass / totalMass < STAR_MASS_FRACTION) continue;
     if (!best || body.mass > best.mass) best = body;
   }

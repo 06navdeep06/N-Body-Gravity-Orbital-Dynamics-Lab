@@ -9,6 +9,7 @@
 import katex from "katex";
 import { useMemo } from "react";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { PlotCard } from "./controls";
 
 function Formula({ tex, caption }: { tex: string; caption: string }) {
   const html = useMemo(
@@ -17,7 +18,7 @@ function Formula({ tex, caption }: { tex: string; caption: string }) {
   );
   return (
     <div className="space-y-1">
-      <div className="text-[10px] text-zinc-500">{caption}</div>
+      <div className="text-xs text-zinc-500">{caption}</div>
       <div className="overflow-x-auto text-zinc-100" dangerouslySetInnerHTML={{ __html: html }} />
     </div>
   );
@@ -25,6 +26,7 @@ function Formula({ tex, caption }: { tex: string; caption: string }) {
 
 export function FormulaOverlay() {
   const show = useSimulationStore((s) => s.showFormulaOverlay);
+  const toggleShow = useSimulationStore((s) => s.toggleShowFormulaOverlay);
   const selectedBodyId = useSimulationStore((s) => s.selectedBodyId);
   const enableGR = useSimulationStore((s) => s.enableGR);
   const showLagrangePoints = useSimulationStore((s) => s.showLagrangePoints);
@@ -32,10 +34,8 @@ export function FormulaOverlay() {
   if (!show) return null;
 
   return (
-    <div className="pointer-events-none absolute bottom-20 left-2 w-80 max-w-[calc(100vw-1rem)] sm:bottom-16 sm:left-4 space-y-3 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3 backdrop-blur">
-      <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-400">
-        Physics Reference
-      </h3>
+    <PlotCard title="Formulas" onClose={toggleShow}>
+      <div className="space-y-3 px-3 pb-3">
       <Formula
         tex="\vec F_{ij} = G\frac{m_i m_j (\vec r_j - \vec r_i)}{\lVert \vec r_j - \vec r_i \rVert^3}"
         caption="Newton's Law of Gravitation"
@@ -59,6 +59,7 @@ export function FormulaOverlay() {
           caption="Restricted three-body problem: collinear points"
         />
       )}
-    </div>
+      </div>
+    </PlotCard>
   );
 }

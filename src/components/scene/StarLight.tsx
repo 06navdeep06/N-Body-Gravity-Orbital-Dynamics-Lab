@@ -42,6 +42,13 @@ export function StarLight() {
   const starId = useSimulationStore((s) => dominantStar(s.system.bodies)?.id ?? null);
   const starColor = useSimulationStore((s) => dominantStar(s.system.bodies)?.color ?? "#ffffff");
 
+  // Display colours are far more saturated than starlight; used as they are,
+  // a yellow Sun turns blue oceans black and every planet orange.
+  const lightColor = useMemo(
+    () => new THREE.Color(starColor).lerp(new THREE.Color("#ffffff"), 0.78),
+    [starColor]
+  );
+
   const pointRef = useRef<THREE.PointLight>(null);
 
   /**
@@ -106,8 +113,8 @@ export function StarLight() {
         // Inverse-square falloff over an AU-scaled system would leave the
         // outer planets unlit to within a rounding error of black.
         decay={0}
-        intensity={1.35}
-        color={starColor}
+        intensity={2.4}
+        color={lightColor}
         castShadow={features.dynamicShadows}
         shadow-mapSize-width={features.shadowMapSize}
         shadow-mapSize-height={features.shadowMapSize}

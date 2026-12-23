@@ -40,6 +40,12 @@ const CRITICAL_SECONDS = 5;
 const RECOVER_FPS = 55;
 const RECOVER_SECONDS = 10;
 
+/**
+ * A gap this long is a stall (shader compilation, a hidden tab, a breakpoint),
+ * not a frame rate. Lower detail would not have prevented it.
+ */
+const STALL_MS = 250;
+
 const HEAP_WARN_BYTES = 500 * 1024 * 1024;
 
 interface PerformanceWithMemory extends Performance {
@@ -94,6 +100,10 @@ class Profiler {
     const delta = this.lastFrameStart === 0 ? 0 : now - this.lastFrameStart;
     this.lastFrameStart = now;
 
+    if (delta > STALL_MS) {
+      this.reset();
+      return 0;
+    }
     if (delta > 0) {
       this.frameTimes.push(delta);
       if (this.frameTimes.length > FPS_WINDOW) this.frameTimes.shift();
@@ -188,6 +198,7 @@ class Profiler {
 
   /** Forces a tier, e.g. from a user override. */
   forceQuality(tier: QualityTier): void {
+    if (tier === this.quality) return;
     this.setQuality(tier, "manual override", typeof performance !== "undefined" ? performance.now() : 0);
   }
 

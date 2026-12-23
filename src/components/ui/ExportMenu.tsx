@@ -1,16 +1,13 @@
 "use client";
 
-/**
- * Top-right dropdown: CSV / JSON export, PNG screenshot, WebM recording,
- * and share-link copying (with JSON-download fallback when the state is
- * too large for a URL). Shows a transient toast for feedback.
- */
+/** Share link, image, video and data downloads. */
 
-import { Camera, Download, FileJson, FileSpreadsheet, Link2, Video } from "lucide-react";
+import { Camera, CircleDot, Download, FileJson, FileSpreadsheet, Link2, Video } from "lucide-react";
 import { useState } from "react";
 import { exportCSV, exportJSON, exportPNG, recordWebM, type RecordingHandle } from "@/lib/utils/export";
 import { encodeStateToURL } from "@/lib/utils/share";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { Menu } from "./Menu";
 
 const RECORD_SECONDS = 6;
 
@@ -20,7 +17,6 @@ let activeRecording: RecordingHandle | null = null;
 let toastTimer: ReturnType<typeof setTimeout> | null = null;
 
 export function ExportMenu() {
-  const [open, setOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
 
@@ -35,19 +31,16 @@ export function ExportMenu() {
 
   const handleCSV = () => {
     withState(exportCSV);
-    showToast("CSV downloaded");
-    setOpen(false);
+    showToast("CSV saved");
   };
 
   const handleJSON = () => {
     withState(exportJSON);
-    showToast("JSON downloaded");
-    setOpen(false);
+    showToast("JSON saved");
   };
 
   const handlePNG = () => {
-    showToast(exportPNG() ? "Screenshot saved" : "Canvas not ready");
-    setOpen(false);
+    showToast(exportPNG() ? "Image saved" : "The scene isn't ready yet. Try again in a moment.");
   };
 
   const handleRecord = () => {
@@ -60,13 +53,12 @@ export function ExportMenu() {
       showToast("Recording saved");
     });
     if (!handle) {
-      showToast("Recording not supported here");
+      showToast("This browser can't record the scene.");
       return;
     }
     activeRecording = handle;
     setRecording(true);
     showToast(`Recording ${RECORD_SECONDS}s…`);
-    setOpen(false);
   };
 
   const handleShare = async () => {
@@ -74,64 +66,43 @@ export function ExportMenu() {
     if (result.ok) {
       try {
         await navigator.clipboard.writeText(result.url);
-        showToast("Share link copied to clipboard");
+        showToast("Share link copied");
       } catch {
-        showToast("Clipboard blocked — link in console");
-        console.info("[share]", result.url);
+        // No clipboard permission: put the link where it can be copied by hand.
+        window.history.replaceState(null, "", result.url);
+        showToast("Couldn't reach the clipboard. The link is in the address bar.");
       }
     } else {
       // Too many bodies to fit in a URL — download the state instead.
       withState(exportJSON);
-      showToast("State too large for a URL — downloaded JSON instead");
+      showToast("Too many bodies for a link, so this saved a JSON file instead.");
     }
-    setOpen(false);
   };
 
-  const items = [
-    { icon: FileSpreadsheet, label: "Export CSV", onClick: handleCSV },
-    { icon: FileJson, label: "Export JSON", onClick: handleJSON },
-    { icon: Camera, label: "Screenshot (PNG)", onClick: handlePNG },
-    { icon: Video, label: recording ? "Stop recording" : `Record ${RECORD_SECONDS}s (WebM)`, onClick: handleRecord },
-    { icon: Link2, label: "Copy share link", onClick: handleShare },
-  ];
-
   return (
-    <div className="pointer-events-auto relative">
-      <button
-        onClick={() => setOpen((v) => !v)}
-        title="Export data, images, video or a share link"
-        className={`flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-md px-3 text-xs font-medium shadow-lg ring-1 ring-zinc-700 max-sm:px-0 ${
-          recording ? "bg-red-900/90 text-red-100" : "bg-zinc-900/90 text-zinc-100 hover:bg-zinc-800"
-        }`}
-      >
-        <Download size={16} />
-        {/* Label collapses to the icon on phones, where the chrome row is
-            competing for width; `sr-only` keeps it for screen readers. */}
-        <span className={recording ? undefined : "max-sm:sr-only"}>
-          {recording ? "REC…" : "Export"}
-        </span>
-      </button>
-
-      {open && (
-        <div className="absolute right-0 top-full mt-1 w-52 rounded-md border border-zinc-700 bg-zinc-950 p-1 shadow-xl">
-          {items.map((item) => (
-            <button
-              key={item.label}
-              onClick={item.onClick}
-              className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] text-zinc-200 hover:bg-zinc-800"
-            >
-              <item.icon size={13} className="text-zinc-400" />
-              {item.label}
-            </button>
-          ))}
-        </div>
-      )}
-
+    <>
+      <Menu
+        icon={recording ? CircleDot : Download}
+        label={recording ? "Recording" : "Export"}
+        active={recording}
+        showLabel
+        items={[
+          { icon: Link2, label: "Copy share link", onSelect: () => void handleShare() },
+          { icon: Camera, label: "Save image", onSelect: handlePNG },
+          {
+            icon: Video,
+            label: recording ? "Stop recording" : `Record ${RECORD_SECONDS} seconds`,
+            onSelect: handleRecord,
+          },
+          { icon: FileSpreadsheet, label: "Export CSV", onSelect: handleCSV },
+          { icon: FileJson, label: "Export JSON", onSelect: handleJSON },
+        ]}
+      />
       {toast && (
-        <div className="absolute right-0 top-full mt-12 w-max max-w-64 rounded-md border border-zinc-600 bg-zinc-900 px-3 py-2 text-[11px] text-zinc-100 shadow-xl">
+        <div role="status" className="panel fixed left-1/2 top-16 z-50 w-max max-w-[calc(100vw-2rem)] -translate-x-1/2 px-3 py-2 text-[13px] text-zinc-100">
           {toast}
         </div>
       )}
-    </div>
+    </>
   );
 }

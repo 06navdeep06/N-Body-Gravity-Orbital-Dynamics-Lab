@@ -2,9 +2,9 @@
  * Physics Web Worker.
  *
  * Runs RK4 integration off the main thread so the render loop never stalls
- * waiting on N-body math. Large body counts use the Barnes-Hut octree
- * (O(N log N) per step) instead of the direct O(N^2) sum; the caller
- * chooses the threshold via the request's `useOctree` flag. Collision
+ * waiting on N-body math. Newtonian gravity runs on `FlatSystem` (direct
+ * summation over typed arrays); above `OCTREE_CROSSOVER` bodies the
+ * Barnes-Hut octree takes over when the request allows it. Collision
  * detection/merging runs after every step, and GR precession (when
  * enabled) forces direct summation since its pairwise correction isn't
  * compatible with the octree's far-field approximation.
@@ -25,6 +25,8 @@ import { calculateAccelerationsWithGR } from "./gr-correction";
 import type { AccelerationFn } from "./rk4";
 import { calculateEnergyMetrics, stepRK4 } from "./rk4";
 import { calculateAccelerationsBarnesHut, DEFAULT_THETA } from "./octree";
+import { FlatSystem, OCTREE_CROSSOVER } from "./flat-system";
+import type { EnergyMetrics, SystemState } from "./types";
 import type {
   PhysicsErrorResponse,
   PhysicsStepRequest,
@@ -39,83 +41,111 @@ const ADAPTIVE_HIGH_DRIFT = 1e-5;
 const ADAPTIVE_LOW_DRIFT = 1e-7;
 const ADAPTIVE_MIN_DT_FACTOR = 1 / 64;
 
-function pickAccelerationFn(
-  request: PhysicsStepRequest
-): AccelerationFn | undefined {
+/**
+ * The specialised force law for this request, or null when plain Newtonian
+ * direct summation applies — which `FlatSystem` integrates far faster than
+ * any object-based path.
+ */
+function pickAccelerationFn(request: PhysicsStepRequest): AccelerationFn | null {
   if (request.enableGR) {
     return calculateAccelerationsWithGR(request.speedOfLight ?? 60);
   }
-  if (request.useOctree ?? true) {
+  if ((request.useOctree ?? true) && request.state.bodies.length > OCTREE_CROSSOVER) {
     const theta = request.theta ?? DEFAULT_THETA;
     return (bodies, G, softening) => calculateAccelerationsBarnesHut(bodies, G, softening, theta);
   }
-  return undefined; // stepRK4 defaults to direct O(N^2) summation
+  return null;
+}
+
+/** Next timestep given the relative energy drift of the step just taken. */
+function adaptDt(dt: number, minDt: number, maxDt: number, before: number, after: number): number {
+  const reference = Math.abs(before) > 1e-12 ? Math.abs(before) : 1;
+  const drift = Math.abs(after - before) / reference;
+  if (drift > ADAPTIVE_HIGH_DRIFT) return Math.max(minDt, dt / 2);
+  if (drift < ADAPTIVE_LOW_DRIFT) return Math.min(maxDt, dt * 2);
+  return dt;
 }
 
 function handleStep(request: PhysicsStepRequest): void {
   const start = performance.now();
   const { requestId, generation } = request;
   const steps = request.steps ?? 1;
-  const adaptiveTimestep = request.adaptiveTimestep ?? false;
-  const accelerationFn = pickAccelerationFn(request);
+  const adaptive = request.adaptiveTimestep ?? false;
 
-  const requestedDt = request.state.timeStep;
-  const minDt = requestedDt * ADAPTIVE_MIN_DT_FACTOR;
-  const maxDt = requestedDt;
+  const maxDt = request.state.timeStep;
+  const minDt = maxDt * ADAPTIVE_MIN_DT_FACTOR;
+  let dt = adaptive ? Math.min(maxDt, Math.max(minDt, request.adaptiveDt ?? maxDt)) : maxDt;
 
-  let currentState = request.state;
-  const allCollisionEvents: CollisionEvent[] = [];
-  const allDisruptionEvents: TidalDisruptionEvent[] = [];
+  const collisionEvents: CollisionEvent[] = [];
+  const disruptionEvents: TidalDisruptionEvent[] = [];
   let elapsedDt = 0;
 
-  for (let i = 0; i < steps; i++) {
-    elapsedDt += currentState.timeStep;
-    const prevMetrics = adaptiveTimestep ? calculateEnergyMetrics(currentState) : null;
-
-    let stepped = accelerationFn ? stepRK4(currentState, accelerationFn) : stepRK4(currentState);
-
-    const { bodies, events } = detectAndResolveCollisions(stepped, Date.now());
-    if (events.length > 0) {
-      stepped = { ...stepped, bodies };
-      allCollisionEvents.push(...events);
+  /** Merges and shreds; returns the same reference when nothing happened. */
+  const resolveEvents = (state: SystemState): SystemState => {
+    let next = state;
+    const collided = detectAndResolveCollisions(next, Date.now());
+    if (collided.events.length > 0) {
+      next = { ...next, bodies: collided.bodies };
+      collisionEvents.push(...collided.events);
     }
-
     if (request.enableTidalDisruption) {
-      const disruption = detectAndResolveDisruptions(stepped, Date.now());
+      const disruption = detectAndResolveDisruptions(next, Date.now());
       if (disruption.events.length > 0) {
-        stepped = { ...stepped, bodies: disruption.bodies };
-        allDisruptionEvents.push(...disruption.events);
+        next = { ...next, bodies: disruption.bodies };
+        disruptionEvents.push(...disruption.events);
       }
     }
+    return next;
+  };
 
-    let nextDt = currentState.timeStep;
-    if (adaptiveTimestep && prevMetrics) {
-      const newMetrics = calculateEnergyMetrics(stepped);
-      const reference = Math.abs(prevMetrics.totalEnergy) > 1e-12 ? Math.abs(prevMetrics.totalEnergy) : 1;
-      const drift = Math.abs(newMetrics.totalEnergy - prevMetrics.totalEnergy) / reference;
+  const accelerationFn = pickAccelerationFn(request);
+  let state = request.state;
+  let metrics: EnergyMetrics;
 
-      if (drift > ADAPTIVE_HIGH_DRIFT) {
-        nextDt = Math.max(minDt, currentState.timeStep / 2);
-      } else if (drift < ADAPTIVE_LOW_DRIFT) {
-        nextDt = Math.min(maxDt, currentState.timeStep * 2);
+  if (accelerationFn) {
+    let energy = adaptive ? calculateEnergyMetrics(state).totalEnergy : 0;
+    for (let i = 0; i < steps; i++) {
+      state = resolveEvents(stepRK4({ ...state, timeStep: dt }, accelerationFn));
+      elapsedDt += dt;
+      if (adaptive) {
+        const after = calculateEnergyMetrics(state).totalEnergy;
+        dt = adaptDt(dt, minDt, maxDt, energy, after);
+        energy = after;
       }
     }
-
-    currentState = { ...stepped, timeStep: nextDt };
+    metrics = calculateEnergyMetrics(state);
+  } else {
+    let flat = new FlatSystem(state);
+    let energy = adaptive ? flat.energy().totalEnergy : 0;
+    for (let i = 0; i < steps; i++) {
+      flat.step(dt);
+      elapsedDt += dt;
+      // Disruption has no cheap gate, so it always needs real body objects.
+      if (request.enableTidalDisruption || flat.hasOverlap()) {
+        const before = flat.toState();
+        const after = resolveEvents(before);
+        if (after !== before) flat = new FlatSystem(after);
+      }
+      if (adaptive) {
+        const after = flat.energy().totalEnergy;
+        dt = adaptDt(dt, minDt, maxDt, energy, after);
+        energy = after;
+      }
+    }
+    metrics = flat.energy();
+    state = flat.toState();
   }
-
-  const metrics = calculateEnergyMetrics(currentState);
-  const stepMs = performance.now() - start;
 
   const response: PhysicsStepResponse = {
     type: "STEP_RESULT",
     requestId,
     generation,
-    state: currentState,
+    state: { ...state, timeStep: request.state.timeStep },
     metrics,
-    collisionEvents: allCollisionEvents,
-    disruptionEvents: allDisruptionEvents,
-    stepMs,
+    collisionEvents,
+    disruptionEvents,
+    stepMs: performance.now() - start,
+    adaptiveDt: dt,
     elapsedDt,
   };
   ctx.postMessage(response);

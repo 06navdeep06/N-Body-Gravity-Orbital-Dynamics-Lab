@@ -12,6 +12,7 @@
 import { useEffect } from "react";
 import { watchPreferences } from "@/lib/a11y/preferences";
 import { useLocale } from "@/lib/i18n/use-locale";
+import { getPresetById } from "@/lib/presets";
 import { useA11yStore } from "@/lib/stores/a11y-store";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
 
@@ -44,7 +45,7 @@ export function A11yProvider() {
       if (state.isRunning !== prev.isRunning) {
         announce(state.isRunning ? t("announce.playing") : t("announce.paused"));
       } else if (state.presetId !== prev.presetId) {
-        announce(`${t("announce.presetLoaded")}: ${state.presetId}`);
+        announce(`${t("announce.presetLoaded")}: ${getPresetById(state.presetId)?.name ?? t("ui.custom.name")}`);
       } else if (state.selectedBodyId !== prev.selectedBodyId) {
         const name = state.system.bodies.find((b) => b.id === state.selectedBodyId)?.name;
         announce(name ? `${t("announce.bodySelected")}: ${name}` : t("announce.bodyDeselected"));

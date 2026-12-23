@@ -106,10 +106,13 @@ function evaluateDerivative(
 
   const accelerations = accelerationFn(trialBodies, G, softening);
 
-  return bodies.map((_, i) => ({
-    dPosition: velocities[i]!,
-    dVelocity: accelerations[i]!,
-  }));
+  // A pinned body must also hold still *within* the step. Letting it drift
+  // between stages moves the source of gravity under everything orbiting it.
+  return bodies.map((body, i) =>
+    body.isFixed
+      ? { dPosition: ZERO, dVelocity: ZERO }
+      : { dPosition: velocities[i]!, dVelocity: accelerations[i]! }
+  );
 }
 
 /**

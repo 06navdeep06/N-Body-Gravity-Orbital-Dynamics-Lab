@@ -1,7 +1,7 @@
 /**
  * Black-hole presets.
  *
- * Both pick a simulation speed of light `c` small enough that the
+ * All pick a simulation speed of light `c` small enough that the
  * Schwarzschild radius r_s = 2GM/c² is a visible fraction of the scene —
  * with real c the horizon of a stellar-mass hole is microscopic next to its
  * orbit, and nothing would be on screen.
@@ -81,6 +81,7 @@ function blackHoleAccretion(): Preset {
       velocity,
       color: "#ffb877",
       radius: 0.18 + rng() * 0.14,
+      isLuminous: true,
     });
   }
 
@@ -104,9 +105,11 @@ function blackHoleAccretion(): Preset {
 
   return {
     id: "black-hole-accretion",
+    category: "relativity",
+    view: { radius: 27, elevation: 11, azimuth: 62 },
     name: "Black Hole Accretion",
     description:
-      "A 6000-mass black hole (r_s ≈ 2.4) with a 50-particle accretion disk and two stars on plunging orbits. Enable Roche limits to watch the tidal disruption zone.",
+      "A black hole bending the light of its own accretion disk: the arc over the top is the far side of the disk. Two stars plunge towards it. Turn off Light bending in the View tab to see the disk as it would look without gravity.",
     state: { bodies, timeStep: 0.002, G, softening: 0.4 },
     speedOfLight: c,
   };
@@ -161,9 +164,13 @@ function binaryBlackHoleInspiral(): Preset {
 
   return {
     id: "binary-bh-inspiral",
+    category: "relativity",
+    view: { radius: 52, elevation: 20 },
+    stepsPerFrame: 2,
+    overlays: ["showGwStrain"],
     name: "Binary Black Hole Inspiral",
     description:
-      "Two equal-mass black holes at 5.5 r_s separation. Post-Newtonian gravity is on, so gravitational-wave emission drains the orbit and they spiral in and merge within a few orbits — the GW strain plot chirps as it tightens.",
+      "Two equal-mass black holes 5.5 Schwarzschild radii apart. Post-Newtonian gravity is on, so gravitational waves drain the orbit until the pair spirals in and merges. The strain plot chirps as it tightens.",
     // dt 0.004 still gives ~1600 RK4 steps per orbit (far more than needed
     // for accuracy) while advancing fast enough that a full GW cycle is
     // visible in the strain plot within a few seconds of wall time.
@@ -197,7 +204,6 @@ function tidalDisruptionEvent(): Preset {
   // periapsis comfortably inside it.
   const periapsis = 26;
   const a = (apoapsis + periapsis) / 2;
-  const e = (apoapsis - periapsis) / (apoapsis + periapsis);
   // Vis-viva at apoapsis, where the star starts.
   const vApo = Math.sqrt(G * M * (2 / apoapsis - 1 / a));
 
@@ -226,8 +232,12 @@ function tidalDisruptionEvent(): Preset {
 
   return {
     id: "tidal-disruption",
+    category: "relativity",
+    view: { radius: 130, elevation: 30, azimuth: 70 },
+    stepsPerFrame: 2,
     name: "Tidal Disruption Event",
-    description: `A star falls from ${apoapsis} onto a supermassive black hole (e≈${e.toFixed(2)}). At periapsis the tidal field beats its self-gravity and it shreds into a stream. Tidal disruption is enabled automatically.`,
+    description:
+      "A star falls towards a supermassive black hole on a stretched orbit. Near closest approach the tide beats the star's own gravity and shreds it into a stream.",
     state: { bodies, timeStep: 0.004, G, softening: 0.05 },
     speedOfLight: c,
     enableTidalDisruption: true,

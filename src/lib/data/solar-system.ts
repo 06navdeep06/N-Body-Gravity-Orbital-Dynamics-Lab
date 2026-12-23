@@ -109,18 +109,6 @@ const MOONS: MoonSpec[] = [
   { name: "Callisto", parent: "Jupiter", mass: 5.4102e-8, orbitRadius: 0.012585, radiusKm: 2410.3, color: "#7a7265", angleDeg: 270 },
 ];
 
-/** Deterministic PRNG so Saturn's ring particle placement is reproducible. */
-function mulberry32(seed: number): () => number {
-  let a = seed;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 export function buildSolarSystem(): SystemState {
   idCounter = 0;
   const bodies: CelestialBody[] = [];
@@ -191,38 +179,12 @@ export function buildSolarSystem(): SystemState {
     });
   }
 
-  // Saturn's rings: 200 nearly massless particles between ~1.24 and ~2.4
-  // Saturn radii (roughly the C ring through the A ring).
-  {
-    const saturn = planetsByName.get("Saturn")!;
-    const rng = mulberry32(60918);
-    const inner = kmR(74500);
-    const outer = kmR(140200);
-    for (let i = 0; i < 200; i++) {
-      const angle = rng() * Math.PI * 2;
-      const r = inner + rng() * (outer - inner);
-      const v = vCircular(saturn.mass, r);
-      const { position, velocity } = onOrbit(angle, r, v, saturn.position, saturn.velocity);
-      bodies.push({
-        id: id("ring"),
-        name: `Ring particle ${i + 1}`,
-        mass: 1e-18,
-        position,
-        velocity,
-        color: "#d6c9a8",
-        radius: kmR(20),
-      });
-    }
-  }
-
   return {
     bodies,
-    // ~10 minutes per step: Saturn's innermost ring particles orbit in
-    // ~7 hours, and RK4 needs ≳40 steps/orbit to hold them — at 1e-4 yr
-    // (only ~8 steps/orbit) integration error visibly rains them onto
-    // Saturn within simulated days. Raise timestep/steps-per-frame in the
-    // sidebar to trade fidelity for speed.
-    timeStep: 2e-5,
+    // About 53 minutes per step. Io sets the limit: it orbits Jupiter in 1.77
+    // days, which this resolves with ~48 RK4 steps per lap. (Saturn's ring
+    // particles, which orbit in hours, live in the "Saturn's Rings" preset.)
+    timeStep: 1e-4,
     G: G_SOLAR,
     softening: 1e-5,
   };
@@ -230,11 +192,15 @@ export function buildSolarSystem(): SystemState {
 
 export const REAL_SOLAR_SYSTEM_PRESET: Preset = {
   id: "real-solar-system",
+  category: "orbits",
+  view: { radius: 2.3, elevation: 28 },
+  stepsPerFrame: 20,
   name: "Real Solar System",
   description:
-    "Sun, 8 planets, major moons, Saturn's rings, Pluto, Ceres and Halley's Comet with real masses and orbits (AU / M☉ / years). Use the radius-scale slider — at 1x planets are true-scale dots.",
+    "The Sun, eight planets, the Moon, Jupiter's Galilean moons, Pluto, Ceres and Halley's Comet, with real masses and orbits in AU and years. Body sizes are exaggerated; zoom out for the outer planets.",
   state: buildSolarSystem(),
-  visualRadiusScale: 1000,
-  maxDisplayRadius: 0.5,
+  // Capped so the exaggerated Sun stays inside Mercury's perihelion (0.31 AU).
+  visualRadiusScale: 900,
+  maxDisplayRadius: 0.2,
   timeUnit: { label: "yr", earthDaysPerUnit: 365.25 },
 };

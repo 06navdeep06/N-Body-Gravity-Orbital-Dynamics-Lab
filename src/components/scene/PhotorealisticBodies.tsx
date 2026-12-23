@@ -19,8 +19,9 @@ import { assignBodyRoles, topologySignature } from "@/lib/render/body-roles";
 import { useQualityPreset } from "@/lib/render/quality-preset";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
 import { profileForBody } from "@/lib/textures/texture-library";
-import { findBlackHoles } from "./BlackHole";
+import { findBlackHoles } from "./black-hole-geometry";
 import { PhotorealisticBody } from "./PhotorealisticBody";
+import { StarBody } from "./StarBody";
 
 export function PhotorealisticBodies() {
   const features = useQualityPreset();
@@ -64,7 +65,9 @@ export function PhotorealisticBodies() {
 
   return (
     <>
-      {featured.map(({ body, displayRadius, profile }) => (
+      {featured.map(({ body, displayRadius, profile }) => profile.kind === "star" ? (
+        <StarBody key={body.id} body={body} displayRadius={displayRadius} />
+      ) : (
         <PhotorealisticBody
           key={body.id}
           body={body}

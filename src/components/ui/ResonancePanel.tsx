@@ -7,7 +7,6 @@
  * are tinted red.
  */
 
-import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { inferPrimaryBody } from "@/lib/physics/orbital-elements";
 import {
@@ -17,6 +16,9 @@ import {
   type ResonancePair,
 } from "@/lib/physics/resonance";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { beginPlot } from "@/lib/utils/canvas";
+import { resonanceColor } from "@/lib/render/resonance-color";
+import { PlotCard } from "./controls";
 
 const REFRESH_MS = 800;
 const W = 300;
@@ -24,13 +26,11 @@ const H = 130;
 const PAD_L = 26;
 const PAD_B = 22;
 
-function drawHistogram(canvas: HTMLCanvasElement, analysis: KirkwoodAnalysis): void {
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return;
+const MIN_POPULATION = 40;
 
-  ctx.clearRect(0, 0, W, H);
-  ctx.fillStyle = "rgba(8,10,20,0.9)";
-  ctx.fillRect(0, 0, W, H);
+function drawHistogram(canvas: HTMLCanvasElement, analysis: KirkwoodAnalysis): void {
+  const ctx = beginPlot(canvas, W, H);
+  if (!ctx) return;
 
   const plotW = W - PAD_L - 8;
   const plotH = H - PAD_B - 10;
@@ -51,7 +51,7 @@ function drawHistogram(canvas: HTMLCanvasElement, analysis: KirkwoodAnalysis): v
   }
 
   // Resonance markers.
-  ctx.font = "8px monospace";
+  ctx.font = "11px sans-serif";
   for (const res of analysis.resonances) {
     const x = toX(res.semiMajorAxis);
     ctx.strokeStyle = res.depleted ? "rgba(248,113,113,0.95)" : "rgba(250,204,21,0.6)";
@@ -73,8 +73,8 @@ function drawHistogram(canvas: HTMLCanvasElement, analysis: KirkwoodAnalysis): v
   ctx.lineTo(W - 8, H - PAD_B);
   ctx.stroke();
 
-  ctx.fillStyle = "rgba(170,180,200,0.9)";
-  ctx.font = "8px monospace";
+  ctx.fillStyle = "#a8a29e";
+  ctx.font = "11px sans-serif";
   ctx.fillText(analysis.minA.toFixed(1), PAD_L - 4, H - PAD_B + 11);
   ctx.fillText(analysis.maxA.toFixed(1), W - 32, H - PAD_B + 11);
   ctx.fillText(`a (vs ${analysis.perturberName})`, PAD_L + plotW / 2 - 34, H - 4);
@@ -104,7 +104,12 @@ export function ResonancePanel() {
         return;
       }
       setPairs(detectResonances(system.bodies, primary, system.G).slice(0, 12));
-      setAnalysis(analyzeKirkwoodGaps(system.bodies, primary, system.G));
+      // A histogram of a handful of planets says nothing about gaps.
+      setAnalysis(
+        system.bodies.length >= MIN_POPULATION
+          ? analyzeKirkwoodGaps(system.bodies, primary, system.G)
+          : null
+      );
       setNameById(Object.fromEntries(system.bodies.map((b) => [b.id, b.name])));
     };
     refresh();
@@ -120,24 +125,14 @@ export function ResonancePanel() {
   if (!show) return null;
 
   return (
-    <div className="pointer-events-auto absolute bottom-20 left-2 z-20 w-[316px] max-w-[calc(100vw-1rem)] sm:bottom-16 sm:left-4 rounded-lg border border-zinc-700 bg-zinc-950/95 shadow-xl">
-      <div className="flex items-center justify-between border-b border-zinc-800 px-2.5 py-1.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
-          Orbital Resonances
-        </h3>
-        <button onClick={toggleShow} className="text-zinc-500 hover:text-zinc-200">
-          <X size={12} />
-        </button>
-      </div>
-
+    <PlotCard title="Resonances" onClose={toggleShow}>
       <div className="max-h-40 overflow-y-auto px-2.5 py-2">
         {pairs.length === 0 ? (
-          <p className="text-[10px] text-zinc-500">
-            No mean-motion resonances detected (within {(0.02 * 100).toFixed(0)}% of a p:q ratio,
-            p,q ≤ 7).
+          <p className="text-xs text-zinc-400">
+            No two orbits are within 2% of a simple ratio right now.
           </p>
         ) : (
-          <table className="w-full text-[10px]">
+          <table className="w-full text-xs">
             <thead>
               <tr className="text-zinc-500">
                 <th className="text-left font-normal">Ratio</th>
@@ -145,10 +140,10 @@ export function ResonancePanel() {
                 <th className="text-right font-normal">Strength</th>
               </tr>
             </thead>
-            <tbody className="font-mono">
+            <tbody>
               {pairs.map((p) => (
                 <tr key={`${p.bodyA}-${p.bodyB}`} className="text-zinc-300">
-                  <td className="py-0.5 text-amber-300">
+                  <td className="py-0.5 pr-2" style={{ color: resonanceColor(p.ratio) }}>
                     {p.ratio[0]}:{p.ratio[1]}
                   </td>
                   <td className="truncate py-0.5" title={`${nameById[p.bodyA]} ↔ ${nameById[p.bodyB]}`}>
@@ -164,12 +159,12 @@ export function ResonancePanel() {
 
       {analysis && (
         <div className="border-t border-zinc-800 px-2.5 pb-2 pt-1.5">
-          <div className="mb-1 text-[10px] text-zinc-400">
-            Kirkwood gaps — depleted resonances in red
+          <div className="mb-1 text-xs text-zinc-400">
+            Asteroids by orbit size. Emptied resonances are red.
           </div>
-          <canvas ref={canvasRef} width={W} height={H} className="block" />
+          <canvas ref={canvasRef} width={W} height={H} className="block w-full" />
         </div>
       )}
-    </div>
+    </PlotCard>
   );
 }

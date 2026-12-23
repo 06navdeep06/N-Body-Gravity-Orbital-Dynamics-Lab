@@ -138,6 +138,7 @@ export function generateGalaxy(partial: Partial<GalaxyParams> = {}): SystemState
         y: rng.gaussian() * sigma * 0.7,
         z: rng.gaussian() * sigma,
       },
+      isLuminous: true,
       color: stellarColor(mass),
       radius: 0.05 + Math.cbrt(mass) * 0.05,
     });
@@ -176,6 +177,7 @@ export function generateGalaxy(partial: Partial<GalaxyParams> = {}): SystemState
         y: rng.gaussian() * speed * 0.02,
         z: -speed * Math.cos(theta) + rng.gaussian() * speed * 0.04,
       },
+      isLuminous: true,
       color: stellarColor(mass),
       radius: 0.05 + Math.cbrt(mass) * 0.05,
     });

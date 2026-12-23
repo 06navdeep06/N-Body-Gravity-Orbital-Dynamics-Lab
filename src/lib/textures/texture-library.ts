@@ -39,21 +39,16 @@
  * state on first paint for the common case. Loading here is therefore
  * promise-based and non-suspending: the body renders immediately with its
  * procedural fallback and swaps in real imagery only once it has decoded.
- * Nothing ever blocks startup and no load failure is unhandled.
+ * Nothing ever blocks startup and no load failure is unhandled. The
+ * procedural surfaces themselves are painted on the GPU (`surface-baker.ts`).
  */
 
+import { useThree } from "@react-three/fiber";
 import { useEffect, useMemo, useState } from "react";
 import * as THREE from "three";
 import type { CelestialBody } from "@/lib/physics/types";
-import {
-  proceduralAlbedo,
-  proceduralClouds,
-  proceduralNormal,
-  proceduralRingMap,
-  proceduralRoughness,
-  seedFromId,
-  type SurfaceKind,
-} from "./procedural";
+import { proceduralRingMap, seedFromId } from "./procedural";
+import { bakeSurface, type BakedSurface, type SurfaceRecipe } from "./surface-baker";
 
 const BASE_PATH = process.env.NEXT_PUBLIC_BASE_PATH ?? "";
 const TEXTURE_BASE = process.env.NEXT_PUBLIC_TEXTURE_BASE ?? `${BASE_PATH}/textures`;
@@ -81,15 +76,13 @@ export interface RingProfile {
 
 export interface BodyRenderProfile {
   slug: string;
-  kind: SurfaceKind;
-  /** Cloud shell coverage in [0,1]; 0 disables the shell entirely. */
-  cloudCoverage: number;
+  kind: "star" | "planet";
+  /** How to paint the surface when no imagery is deployed. */
+  surface: SurfaceRecipe;
   /** Cloud rotation rate relative to the surface, radians/second. */
   cloudDrift: number;
   atmosphere: AtmosphereProfile | null;
   ring: RingProfile | null;
-  /** Emissive strength; > 0 makes the body self-lit (stars). */
-  emissive: number;
   metalness: number;
 }
 
@@ -128,103 +121,156 @@ const ICE_ATMOSPHERE: AtmosphereProfile = {
   power: 2.8,
 };
 
-const STAR_ATMOSPHERE: AtmosphereProfile = {
-  rayleigh: "#ffb347",
-  mie: "#fff6d8",
-  thickness: 1.8,
-  power: 1.6,
-};
+type RecipeInput = Partial<SurfaceRecipe> & Pick<SurfaceRecipe, "style" | "palette">;
 
-function profile(overrides: Partial<BodyRenderProfile> & { slug: string }): BodyRenderProfile {
+function recipe(input: RecipeInput): SurfaceRecipe {
+  return { seed: 1, contrast: 1, detail: 1, clouds: 0, ...input };
+}
+
+function profile(
+  slug: string,
+  surface: RecipeInput,
+  overrides: Partial<Omit<BodyRenderProfile, "slug" | "surface">> = {}
+): BodyRenderProfile {
   return {
-    kind: "rocky",
-    cloudCoverage: 0,
+    slug,
+    kind: "planet",
+    surface: recipe({ seed: seedFromId(slug), ...surface }),
     cloudDrift: 0.004,
     atmosphere: null,
     ring: null,
-    emissive: 0,
-    metalness: 0.05,
+    metalness: 0,
     ...overrides,
   };
 }
 
-/** Named profiles for the bodies the Real Solar System preset ships with. */
-export const BODY_PROFILES: Record<string, BodyRenderProfile> = {
-  sun: profile({ slug: "sun", kind: "star", emissive: 1, atmosphere: STAR_ATMOSPHERE }),
-  mercury: profile({ slug: "mercury", kind: "rocky", metalness: 0.12 }),
-  venus: profile({
-    slug: "venus",
-    kind: "rocky",
-    cloudCoverage: 0.95,
-    cloudDrift: 0.02,
-    atmosphere: VENUS_ATMOSPHERE,
-  }),
-  earth: profile({
-    slug: "earth",
-    kind: "terrestrial",
-    cloudCoverage: 0.5,
-    cloudDrift: 0.008,
-    atmosphere: EARTH_ATMOSPHERE,
-  }),
-  moon: profile({ slug: "moon", kind: "rocky" }),
-  luna: profile({ slug: "moon", kind: "rocky" }),
-  mars: profile({ slug: "mars", kind: "rocky", cloudCoverage: 0.12, atmosphere: MARS_ATMOSPHERE }),
-  jupiter: profile({
-    slug: "jupiter",
-    kind: "gas",
-    cloudDrift: 0.012,
-    atmosphere: GAS_ATMOSPHERE,
-  }),
-  saturn: profile({
-    slug: "saturn",
-    kind: "gas",
-    cloudDrift: 0.011,
-    atmosphere: GAS_ATMOSPHERE,
-    ring: { innerScale: 1.24, outerScale: 2.35, tilt: 0.47, color: "#d8c9a3" },
-  }),
-  uranus: profile({
-    slug: "uranus",
-    kind: "icy",
-    atmosphere: ICE_ATMOSPHERE,
-    ring: { innerScale: 1.6, outerScale: 2.0, tilt: 1.71, color: "#8fb8c8" },
-  }),
-  neptune: profile({
-    slug: "neptune",
-    kind: "icy",
-    cloudCoverage: 0.25,
-    cloudDrift: 0.016,
-    atmosphere: ICE_ATMOSPHERE,
-  }),
-  pluto: profile({ slug: "pluto", kind: "icy" }),
-  ceres: profile({ slug: "ceres", kind: "rocky" }),
-  halley: profile({ slug: "halley", kind: "icy" }),
-};
+const GREY_ROCK = ["#35332f", "#6d6862", "#a19a90", "#d3cdc2"] as const;
 
-/**
- * Fallback profiles, held as module constants rather than built per call:
- * they are compared by reference in hook dependency arrays downstream, and a
- * fresh object each render would re-trigger texture loading every frame.
- */
-const GENERIC_STAR = profile({
-  slug: "generic-star",
-  kind: "star",
-  emissive: 1,
-  atmosphere: STAR_ATMOSPHERE,
-});
-const GENERIC_GAS = profile({
-  slug: "generic-gas",
-  kind: "gas",
-  cloudDrift: 0.012,
-  atmosphere: GAS_ATMOSPHERE,
-});
-const GENERIC_TERRESTRIAL = profile({
-  slug: "generic-terrestrial",
-  kind: "terrestrial",
-  cloudCoverage: 0.45,
-  cloudDrift: 0.008,
-  atmosphere: EARTH_ATMOSPHERE,
-});
-const GENERIC_ROCKY = profile({ slug: "generic-rocky", kind: "rocky" });
+/** Named profiles for real Solar System bodies. */
+export const BODY_PROFILES: Record<string, BodyRenderProfile> = {
+  sun: profile("sun", { style: "rock", palette: GREY_ROCK }, { kind: "star" }),
+  mercury: profile("mercury", {
+    style: "rock",
+    palette: ["#3b342e", "#75695d", "#a5968a", "#d8cabb"],
+    detail: 1.25,
+  }),
+  venus: profile(
+    "venus",
+    { style: "swirl", palette: ["#a9773c", "#d0a566", "#ecd19c", "#faeccb"], contrast: 0.75 },
+    { atmosphere: VENUS_ATMOSPHERE }
+  ),
+  earth: profile(
+    "earth",
+    { style: "ocean", palette: ["#041a3d", "#15527f", "#3a5228", "#a08b62"], clouds: 0.52 },
+    { cloudDrift: 0.008, atmosphere: EARTH_ATMOSPHERE }
+  ),
+  moon: profile("moon", { style: "rock", palette: GREY_ROCK, detail: 1.1 }),
+  mars: profile(
+    "mars",
+    { style: "dust", palette: ["#3d2016", "#8d4322", "#c8713d", "#e6ab78"], detail: 0.8 },
+    { atmosphere: MARS_ATMOSPHERE }
+  ),
+  jupiter: profile(
+    "jupiter",
+    {
+      style: "bands",
+      palette: ["#7d4a2d", "#b9835a", "#e3cfae", "#f7efdf"],
+      detail: 8.5,
+      storm: { latitude: -0.38, strength: 1, color: "#b4502f" },
+    },
+    { cloudDrift: 0.012, atmosphere: GAS_ATMOSPHERE }
+  ),
+  saturn: profile(
+    "saturn",
+    { style: "bands", palette: ["#a98654", "#cfb27c", "#e8d6a8", "#f6ebcd"], detail: 11, contrast: 0.6 },
+    {
+      cloudDrift: 0.011,
+      atmosphere: GAS_ATMOSPHERE,
+      ring: { innerScale: 1.24, outerScale: 2.29, tilt: 0.47, color: "#e2d3b0" },
+    }
+  ),
+  uranus: profile(
+    "uranus",
+    { style: "bands", palette: ["#7cc3cf", "#98d8df", "#b0e4e8", "#cdf1f2"], detail: 5, contrast: 0.22 },
+    {
+      atmosphere: ICE_ATMOSPHERE,
+      ring: { innerScale: 1.6, outerScale: 2.0, tilt: 1.71, color: "#8fb8c8" },
+    }
+  ),
+  neptune: profile(
+    "neptune",
+    {
+      style: "bands",
+      palette: ["#1b3f9e", "#2f62cf", "#5288e6", "#a8cbff"],
+      detail: 6,
+      contrast: 0.55,
+      storm: { latitude: -0.35, strength: 0.8, color: "#17337f" },
+    },
+    { cloudDrift: 0.016, atmosphere: ICE_ATMOSPHERE }
+  ),
+  pluto: profile("pluto", {
+    style: "rock",
+    palette: ["#4a3226", "#96745a", "#d3bba0", "#f3eadd"],
+    detail: 0.5,
+  }),
+  ceres: profile("ceres", {
+    style: "rock",
+    palette: ["#2c2b2a", "#54514e", "#7c7873", "#aba69f"],
+    detail: 1.2,
+  }),
+  halley: profile("halley", {
+    style: "rock",
+    palette: ["#1d1b19", "#3b3733", "#5d5852", "#8b857c"],
+    detail: 0.7,
+  }),
+  io: profile("io", {
+    style: "dust",
+    palette: ["#6b4a1d", "#b88f35", "#e0c65c", "#f5ecb0"],
+    detail: 0.2,
+  }),
+  europa: profile("europa", {
+    style: "rock",
+    palette: ["#7d5b41", "#b79f86", "#ddd2c2", "#f7f3ea"],
+    detail: 0.15,
+  }),
+  ganymede: profile("ganymede", { style: "rock", palette: ["#3a332c", "#6f6558", "#a1968a", "#d6cec2"] }),
+  callisto: profile("callisto", {
+    style: "rock",
+    palette: ["#231e19", "#463d34", "#6f6457", "#b0a596"],
+    detail: 1.5,
+  }),
+  mimas: profile("mimas", { style: "rock", palette: ["#5d5a56", "#8f8b85", "#bdb8b0", "#e8e4dd"], detail: 1.4 }),
+  enceladus: profile("enceladus", {
+    style: "rock",
+    palette: ["#9fb4bf", "#cbd8de", "#e8eff2", "#ffffff"],
+    detail: 0.35,
+  }),
+};
+BODY_PROFILES.luna = BODY_PROFILES.moon!;
+
+/** Four shades around a body's own colour, so "the red one" stays red. */
+function paletteFrom(color: string): SurfaceRecipe["palette"] {
+  const mix = (target: string, amount: number) =>
+    `#${new THREE.Color(color).lerp(new THREE.Color(target), amount).getHexString()}`;
+  return [mix("#0a0705", 0.72), mix("#1c1512", 0.32), mix("#fff2e0", 0.18), mix("#ffffff", 0.62)];
+}
+
+const customProfiles = new Map<string, BodyRenderProfile>();
+const MAX_CUSTOM_PROFILES = 256;
+
+/** Profiles are compared by reference downstream, so equal bodies share one. */
+function customProfile(kind: string, color: string, build: () => BodyRenderProfile): BodyRenderProfile {
+  const key = `${kind}:${color}`;
+  let found = customProfiles.get(key);
+  if (!found) {
+    if (customProfiles.size >= MAX_CUSTOM_PROFILES) customProfiles.clear();
+    found = build();
+    customProfiles.set(key, found);
+  }
+  return found;
+}
+
+const GENERIC_STAR = profile("generic-star", { style: "rock", palette: GREY_ROCK }, { kind: "star" });
 
 /**
  * Picks a render profile for a body. Named Solar System bodies get their real
@@ -237,13 +283,33 @@ export function profileForBody(body: CelestialBody, systemMaxMass: number): Body
   if (named) return named;
 
   const massFraction = systemMaxMass > 0 ? body.mass / systemMaxMass : 0;
-  if (body.isFixed || massFraction > 0.5) return GENERIC_STAR;
-  if (massFraction > 0.004) return GENERIC_GAS;
+  const actsAsStar = body.isFixed || massFraction > 0.5 || /\b(star|sun)\b/i.test(body.name);
+  if (body.isLuminous !== false && actsAsStar) return GENERIC_STAR;
+  const slug = `custom-${body.color.replace("#", "")}`;
+  if (massFraction > 0.004) {
+    return customProfile("gas", body.color, () =>
+      profile(
+        `${slug}-gas`,
+        { style: "bands", palette: paletteFrom(body.color), detail: 8, contrast: 0.85 },
+        { cloudDrift: 0.012, atmosphere: GAS_ATMOSPHERE }
+      )
+    );
+  }
 
-  // Blue-dominant small bodies read as ocean/ice worlds, everything else rock.
-  const color = new THREE.Color(body.color);
-  if (color.b > color.r * 1.15) return GENERIC_TERRESTRIAL;
-  return GENERIC_ROCKY;
+  // Blue-dominant small bodies read as ocean worlds, everything else as rock.
+  const { r, b } = new THREE.Color(body.color);
+  if (b > r * 1.15) {
+    return customProfile("ocean", body.color, () =>
+      profile(
+        `${slug}-ocean`,
+        { style: "ocean", palette: ["#04122e", "#12507f", "#35512a", "#a98a5e"], clouds: 0.45 },
+        { cloudDrift: 0.008, atmosphere: EARTH_ATMOSPHERE }
+      )
+    );
+  }
+  return customProfile("rock", body.color, () =>
+    profile(`${slug}-rock`, { style: r > b * 1.6 ? "dust" : "rock", palette: paletteFrom(body.color) })
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -258,8 +324,6 @@ export interface BodyTextureSet {
   roughnessMap: THREE.Texture | null;
   cloudMap: THREE.Texture | null;
   ringMap: THREE.Texture | null;
-  /** True once at least one real (non-procedural) asset resolved. */
-  usingAssets: boolean;
 }
 
 const EMPTY_SET: BodyTextureSet = {
@@ -268,7 +332,6 @@ const EMPTY_SET: BodyTextureSet = {
   roughnessMap: null,
   cloudMap: null,
   ringMap: null,
-  usingAssets: false,
 };
 
 const EXTENSIONS: Record<TextureSlot, string> = {
@@ -282,15 +345,6 @@ const EXTENSIONS: Record<TextureSlot, string> = {
 function assetUrl(slug: string, slot: TextureSlot): string {
   return `${TEXTURE_BASE}/bodies/${slug}/${slot}.${EXTENSIONS[slot]}`;
 }
-
-/**
- * Textures are cached by cache key across every component that asks for them —
- * a hundred asteroids sharing the "generic-rocky" profile generate one set,
- * not a hundred. Entries are never evicted: the key space is bounded by the
- * number of distinct profiles, and a GPU texture upload is exactly the thing
- * worth keeping around when a preset is reloaded.
- */
-const textureCache = new Map<string, Promise<THREE.Texture | null>>();
 
 const loader = /* lazily constructed, and only in the browser */ (() => {
   let instance: THREE.TextureLoader | null = null;
@@ -326,115 +380,94 @@ export function loadTextureManifest(): Promise<TextureManifest | null> {
   return manifestPromise;
 }
 
-/** Whether the manifest advertises a given map. */
-async function isDeclared(slug: string, slot: TextureSlot): Promise<boolean> {
+/** Deployed imagery, or null when the manifest doesn't list it or it fails. */
+async function loadAsset(slug: string, slot: TextureSlot): Promise<THREE.Texture | null> {
   const manifest = await loadTextureManifest();
-  return manifest?.bodies?.[slug]?.includes(slot) ?? false;
+  const listed: unknown = manifest?.bodies?.[slug];
+  if (!Array.isArray(listed) || !listed.includes(slot)) return null;
+  try {
+    const texture = await loader().loadAsync(assetUrl(slug, slot));
+    const isData = slot === "normal" || slot === "roughness";
+    texture.colorSpace = isData ? THREE.NoColorSpace : THREE.SRGBColorSpace;
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.anisotropy = 8;
+    return texture;
+  } catch {
+    return null;
+  }
 }
 
 /**
- * Loads one map, falling back to its procedural twin. Every rejection path is
- * handled here — callers get a texture or null, never a throw.
+ * Baked surfaces, most recently used last. Each is a few megabytes of video
+ * memory, so generated systems can't be allowed to accumulate them forever;
+ * the limit leaves plenty of room beyond the featured-body budget.
  */
-function loadSlot(
-  slug: string,
-  slot: TextureSlot,
-  srgb: boolean,
-  fallback: () => THREE.Texture | null
-): Promise<THREE.Texture | null> {
-  const key = `${slug}:${slot}`;
-  const cached = textureCache.get(key);
-  if (cached) return cached;
+const MAX_BAKED = 36;
+const baked = new WeakMap<THREE.WebGLRenderer, Map<string, Promise<BakedSurface>>>();
 
-  const pending = isDeclared(slug, slot)
-    .then((declared) => {
-      if (!declared) throw new Error("not declared");
-      return loader().loadAsync(assetUrl(slug, slot));
-    })
-    .then((texture) => {
-      texture.colorSpace = srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
-      texture.wrapS = THREE.RepeatWrapping;
-      texture.anisotropy = 8;
-      texture.needsUpdate = true;
-      return texture;
-    })
-    .catch(() => fallback());
-
-  textureCache.set(key, pending);
-  return pending;
+function bakedSurface(renderer: THREE.WebGLRenderer, { slug, surface }: BodyRenderProfile): Promise<BakedSurface> {
+  let cache = baked.get(renderer);
+  if (!cache) baked.set(renderer, (cache = new Map()));
+  const found = cache.get(slug) ?? bakeSurface(renderer, surface);
+  cache.delete(slug);
+  cache.set(slug, found);
+  if (cache.size > MAX_BAKED) {
+    const [oldest, stale] = cache.entries().next().value!;
+    cache.delete(oldest);
+    void stale.then((surface) => surface.dispose());
+  }
+  return found;
 }
 
-/** True when the resolved texture came from a real asset rather than a canvas. */
-function isAsset(texture: THREE.Texture | null): boolean {
-  return texture !== null && !(texture instanceof THREE.CanvasTexture);
+const ringMaps = new Map<string, THREE.Texture | null>();
+
+function ringMapFor({ slug, ring }: BodyRenderProfile): THREE.Texture | null {
+  if (!ring) return null;
+  if (!ringMaps.has(slug)) {
+    ringMaps.set(slug, proceduralRingMap(ring.color, seedFromId(slug), slug === "saturn"));
+  }
+  return ringMaps.get(slug)!;
 }
+
+const SLOTS = ["albedo", "normal", "roughness", "clouds", "ring"] as const;
 
 /**
- * Loads the full map set for a profile. `enabled` gates the whole thing so
- * the Low quality preset never generates or fetches anything.
+ * The map set for a profile: baked surfaces first, replaced by deployed
+ * imagery once that has decoded. `enabled` gates the whole thing so the Low
+ * preset never generates or fetches anything.
  */
-export function useBodyTextures(
-  body: CelestialBody,
-  renderProfile: BodyRenderProfile,
-  enabled: boolean
-): BodyTextureSet {
-  const [textures, setTextures] = useState<BodyTextureSet>(EMPTY_SET);
-
-  // Generic profiles are shared across bodies, so their procedural surfaces
-  // must not be seeded per body id or the cache would hand a hundred asteroids
-  // whichever surface happened to be generated first. Named profiles key off
-  // the slug for the same reason; only truly one-off bodies get their own seed.
-  const seed = useMemo(
-    () => (renderProfile.slug.startsWith("generic-") ? seedFromId(renderProfile.slug) : seedFromId(body.id)),
-    [renderProfile.slug, body.id]
-  );
-  const cacheKey = renderProfile.slug.startsWith("generic-")
-    ? renderProfile.slug
-    : `${renderProfile.slug}-${seed}`;
-
-  const { kind, cloudCoverage } = renderProfile;
-  // Only primitives go in the dependency array below — `ring` is an object,
-  // and comparing it by reference would restart loading whenever a caller
-  // rebuilt the profile.
-  const hasRing = renderProfile.ring !== null;
-  const ringColor = String(renderProfile.ring?.color ?? "#ffffff");
-  const bodyColor = body.color;
+export function useBodyTextures(renderProfile: BodyRenderProfile, enabled: boolean): BodyTextureSet {
+  const renderer = useThree((s) => s.gl);
+  const [assets, setAssets] = useState<{ slug: string; textures: (THREE.Texture | null)[] } | null>(null);
+  const [painted, setPainted] = useState<{ slug: string; set: BodyTextureSet } | null>(null);
+  const { slug } = renderProfile;
 
   useEffect(() => {
     if (!enabled) return;
     let cancelled = false;
-
-    const jobs = [
-      loadSlot(cacheKey, "albedo", true, () => proceduralAlbedo(bodyColor, seed, kind)),
-      loadSlot(cacheKey, "normal", false, () => proceduralNormal(seed, kind)),
-      loadSlot(cacheKey, "roughness", false, () => proceduralRoughness(seed, kind)),
-      cloudCoverage > 0
-        ? loadSlot(cacheKey, "clouds", true, () => proceduralClouds(seed, cloudCoverage))
-        : Promise.resolve(null),
-      hasRing
-        ? loadSlot(cacheKey, "ring", true, () => proceduralRingMap(ringColor, seed))
-        : Promise.resolve(null),
-    ] as const;
-
-    Promise.all(jobs).then(([map, normalMap, roughnessMap, cloudMap, ringMap]) => {
+    void bakedSurface(renderer, renderProfile).then((surface) => {
       if (cancelled) return;
-      setTextures({
-        map,
-        normalMap,
-        roughnessMap,
-        cloudMap,
-        ringMap,
-        usingAssets: isAsset(map) || isAsset(normalMap) || isAsset(roughnessMap),
-      });
+      setPainted({ slug, set: { ...surface, ringMap: ringMapFor(renderProfile) } });
     });
-
+    void Promise.all(SLOTS.map((slot) => loadAsset(slug, slot))).then((textures) => {
+      if (!cancelled && textures.some(Boolean)) setAssets({ slug, textures });
+    });
     return () => {
       cancelled = true;
     };
-  }, [enabled, cacheKey, seed, kind, cloudCoverage, hasRing, ringColor, bodyColor]);
+  }, [enabled, renderer, renderProfile, slug]);
 
-  // Derived rather than cleared through setState: dropping to the Low preset
-  // should stop the maps being used, not throw away the decoded textures that
-  // switching back would immediately need again.
-  return enabled ? textures : EMPTY_SET;
+  return useMemo(() => {
+    if (!enabled) return EMPTY_SET;
+    const base = painted?.slug === slug ? painted.set : EMPTY_SET;
+    if (assets?.slug !== slug) return base;
+    const [map, normalMap, roughnessMap, cloudMap, ringMap] = assets.textures;
+    return {
+      map: map ?? base.map,
+      normalMap: normalMap ?? base.normalMap,
+      roughnessMap: roughnessMap ?? base.roughnessMap,
+      cloudMap: cloudMap ?? base.cloudMap,
+      ringMap: ringMap ?? base.ringMap,
+    };
+  }, [enabled, painted, assets, slug]);
 }

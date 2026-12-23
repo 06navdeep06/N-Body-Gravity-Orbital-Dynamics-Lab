@@ -6,7 +6,6 @@
  * event callback.
  */
 
-import { AlertTriangle } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
 
@@ -58,20 +57,19 @@ export function DisruptionToasts() {
 
   return (
     <div
-      className="pointer-events-none absolute left-1/2 top-4 z-30 flex -translate-x-1/2 flex-col gap-2"
+      className="pointer-events-none absolute left-1/2 top-16 z-30 w-max max-w-[calc(100vw-2rem)] flex -translate-x-1/2 flex-col gap-2"
       role="status"
       aria-live="polite"
     >
       {toasts.map((toast) => (
         <div
           key={toast.key}
-          className="flex items-center gap-2 rounded-md border border-amber-600/70 bg-amber-950/90 px-3 py-2 text-xs text-amber-100 shadow-xl backdrop-blur"
+          className="panel px-3 py-2 text-[13px] text-zinc-200"
         >
-          <AlertTriangle size={14} className="shrink-0 text-amber-400" />
           <span>
-            <span className="font-semibold">{toast.disrupted}</span> tidally disrupted by{" "}
-            <span className="font-semibold">{toast.disruptor}</span> — {toast.fragmentCount}{" "}
-            fragments
+            <strong className="font-semibold text-white">{toast.disrupted}</strong> was torn into{" "}
+            {toast.fragmentCount} fragments by{" "}
+            <strong className="font-semibold text-white">{toast.disruptor}</strong>
           </span>
         </div>
       ))}
