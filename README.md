@@ -10,12 +10,14 @@ High-performance gravitational N-body simulator running in-browser via WebGPU co
 
 | Preset Scenario | Dynamics & Physics Surface | Launch |
 | :--- | :--- | :---: |
+| **Black Hole Accretion** | Ray-traced light paths around a black hole and its accretion disk | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=black-hole-accretion) |
 | **Binary Black Hole Inspiral** | Gravitational wave quadrupole strain ($h_+$, $h_\times$) and Doppler accretion | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=binary-bh-inspiral) |
 | **Tidal Disruption Event** | Roche-limit tidal shredding into power-law debris streams | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=tidal-disruption) |
 | **Figure-8 Choreography** | Chenciner-Montgomery 3-body equal-mass periodic orbit | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=figure-eight) |
-| **Galaxy Collision** | Dual star clusters ($N=90$) with Hernquist core potential | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=galaxy-collision) |
+| **Galaxy Collision** | Two disk galaxies ($N=362$) with tidal tails | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=galaxy-collision) |
 | **Asteroid Belt & Resonances** | Jupiter perturber carving 3:1 and 2:1 Kirkwood gaps | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=asteroid-belt) |
 | **Real Solar System** | Full ephemeris: Sun, 8 planets, Moon, Galilean moons, Halley's comet | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=real-solar-system) |
+| **Saturn's Rings** | 420 ring particles at true scale, with the Cassini Division | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=saturn-rings) |
 | **Mercury GR Precession** | Schwarzschild post-Newtonian perihelion advance | [Run](https://06navdeep06.github.io/N-Body-Gravity-Orbital-Dynamics-Lab/?preset=mercury-precession) |
 
 ---
@@ -91,14 +93,24 @@ for (let i = 0; i < 60; i++) {
 
 ## Controls
 
-* **Shift + Drag**: Slingshot launch body
-* **Space**: Play / Pause
-* **G**: Toggle Spacetime Curvature Grid
-* **T**: Toggle Orbit Trails
-* **N**: Toggle Resonance Web
-* **W**: Toggle Gravitational Wave Strain Plot
-* **Ctrl + Shift + P**: Toggle Hardware Profiler
-* **?**: Keyboard Cheatsheet
+Drag to look around, scroll to zoom, click a body to inspect it.
+
+| Key | Action |
+| :--- | :--- |
+| Space | Play or pause |
+| R | Restart the scenario |
+| , and . | Slower, faster |
+| S, or 1 to 9 | Scenario list, or open one by number |
+| C | Controls panel |
+| A | Add a body |
+| Shift + drag | Throw a new body into the scene |
+| F | Follow the selected body |
+| Delete | Remove the selected body |
+| T, L, G | Trails, names, spacetime grid |
+| N, W | Resonances, gravitational waves |
+| H | Hide everything but the scene |
+| Ctrl + Shift + P | Performance profiler |
+| ? | All shortcuts |
 
 ---
 
@@ -107,7 +119,7 @@ for (let i = 0; i < 60; i++) {
 ```bash
 npm install
 npm run dev          # Start local dev server (http://localhost:3000)
-npm test             # Run 112 Jest physics unit & integration tests
+npm test             # Run the Jest unit & integration tests
 npm run type-check   # Validate TypeScript compilation across app & worker scopes
 ```
 

@@ -1,171 +1,147 @@
 "use client";
 
 /**
- * "Rubber sheet" spacetime visualization: a plane on XZ whose vertices are
- * displaced downward by the summed gravitational potential of every body,
- * computed entirely in the vertex shader (body positions/masses stream in
- * as uniform arrays each frame — zero geometry re-uploads).
+ * The "rubber sheet": a grid pulled down by the summed potential of every
+ * body. Displacement and lines are both computed on the GPU, so the only
+ * per-frame upload is the list of bodies.
  *
- * Two meshes share the same displacement shader: a semi-transparent fill
- * whose color maps well depth (blue → purple → red), and a wireframe
- * overlay for the classic grid look. The ShaderMaterials are constructed
- * imperatively (attached via <primitive>) so the uniform objects we mutate
- * in useFrame are guaranteed to be the ones the GPU reads — R3F's
- * `uniforms` prop does not preserve object identity reliably.
- *
- * Performance: geometry segment count halves automatically (down to 32)
- * whenever FPS sags below 45 while the grid is visible.
+ * Lines are drawn analytically in the fragment shader rather than as a
+ * wireframe: they stay one pixel wide at any zoom, show squares instead of
+ * triangles, and fade out before they get dense enough to shimmer.
  */
 
 import { useFrame } from "@react-three/fiber";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
 import { currentQualitySettings } from "@/lib/performance/profiler";
+import { useSceneFrame } from "@/lib/render/use-scene-frame";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
 
 const MAX_BODIES = 64;
-const GRID_SIZE = 200;
-const INITIAL_SEGMENTS = 128;
-const MIN_SEGMENTS = 32;
-const LOW_FPS_THRESHOLD = 45;
-const LOW_FPS_SUSTAIN_FRAMES = 90; // ~1.5s of sustained low FPS before degrading
+/** All in scene radii, so the sheet suits an AU or a galaxy alike. */
+const HALF_SIZE = 3;
+const CELL = 0.125;
+const WELL_DEPTH = 0.42;
+const WELL_WIDTH = 0.11;
 
 const vertexShader = /* glsl */ `
   uniform vec3 uBodyPos[${MAX_BODIES}];
   uniform float uBodyMass[${MAX_BODIES}];
   uniform int uCount;
-  uniform float uK;
-  uniform float uEps2;
-  uniform float uMaxDepth;
-
+  uniform float uUnit;
+  varying vec2 vPlane;
   varying float vDepth;
 
   void main() {
-    float displacement = 0.0;
+    // position.xz spans -1..1; everything here is in scene radii.
+    vec2 plane = position.xz * ${HALF_SIZE.toFixed(1)};
+    vec2 world = (modelMatrix * vec4(0.0, 0.0, 0.0, 1.0)).xz + plane * uUnit;
+    float potential = 0.0;
     for (int i = 0; i < ${MAX_BODIES}; i++) {
       if (i >= uCount) break;
-      // The group is rotated -pi/2 about X, so local (x, y) lands at world
-      // (x, -y) on the XZ plane: world z of this vertex is -position.y.
-      float dx = position.x - uBodyPos[i].x;
-      float dz = -position.y - uBodyPos[i].z;
-      displacement += uBodyMass[i] / sqrt(dx * dx + dz * dz + uEps2);
+      vec2 away = (world - uBodyPos[i].xz) / uUnit;
+      potential += uBodyMass[i] * ${WELL_WIDTH.toFixed(3)} / sqrt(dot(away, away) + ${(WELL_WIDTH ** 2).toFixed(5)});
     }
-    float y = -uK * displacement;
-    // sqrt spreads the color ramp so mid-depth regions read as purple
-    // instead of everything outside the deepest core staying blue.
-    vDepth = uMaxDepth > 0.0 ? clamp(sqrt(-y / uMaxDepth), 0.0, 1.0) : 0.0;
-
-    vec3 displaced = vec3(position.x, position.y, y);
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(displaced, 1.0);
+    vPlane = plane;
+    vDepth = potential;
+    vec4 local = vec4(plane.x, -potential * ${WELL_DEPTH.toFixed(2)}, plane.y, 1.0);
+    gl_Position = projectionMatrix * modelViewMatrix * local;
   }
 `;
 
 const fragmentShader = /* glsl */ `
-  uniform float uOpacity;
+  varying vec2 vPlane;
   varying float vDepth;
 
+  float lines(vec2 p) {
+    vec2 width = fwidth(p);
+    vec2 toLine = abs(fract(p - 0.5) - 0.5) / max(width, 1e-6);
+    float line = 1.0 - min(min(toLine.x, toLine.y), 1.0);
+    return line * (1.0 - smoothstep(0.25, 0.6, max(width.x, width.y)));
+  }
+
   void main() {
-    // Shallow: deep blue -> mid: purple -> deep well: red.
-    vec3 shallow = vec3(0.15, 0.25, 0.85);
-    vec3 mid     = vec3(0.55, 0.20, 0.85);
-    vec3 deep    = vec3(0.95, 0.25, 0.25);
-    vec3 color = vDepth < 0.5
-      ? mix(shallow, mid, vDepth * 2.0)
-      : mix(mid, deep, (vDepth - 0.5) * 2.0);
-    gl_FragColor = vec4(color, uOpacity);
+    float edge = 1.0 - smoothstep(${(HALF_SIZE * 0.35).toFixed(2)}, ${HALF_SIZE.toFixed(2)}, length(vPlane));
+    float minor = lines(vPlane / ${CELL.toFixed(4)});
+    float major = lines(vPlane / ${(CELL * 4).toFixed(4)});
+    float depth = clamp(vDepth, 0.0, 1.0);
+    vec3 flatColor = vec3(0.40, 0.50, 0.66);
+    vec3 deepColor = vec3(1.0, 0.42, 0.20);
+    vec3 color = mix(flatColor, deepColor, smoothstep(0.12, 0.85, depth));
+    float alpha = (minor * 0.22 + major * 0.22) * (1.0 + depth * 1.6) * edge;
+    if (alpha < 0.002) discard;
+    gl_FragColor = vec4(color, alpha);
+    #include <colorspace_fragment>
   }
 `;
 
-function makeMaterial(opacity: number, wireframe: boolean): THREE.ShaderMaterial {
+function createMaterial(): THREE.ShaderMaterial {
   return new THREE.ShaderMaterial({
     vertexShader,
     fragmentShader,
     transparent: true,
     depthWrite: false,
-    wireframe,
     side: THREE.DoubleSide,
     uniforms: {
       uBodyPos: { value: Array.from({ length: MAX_BODIES }, () => new THREE.Vector3()) },
       uBodyMass: { value: new Float32Array(MAX_BODIES) },
       uCount: { value: 0 },
-      uK: { value: 1 },
-      uEps2: { value: 16 },
-      uMaxDepth: { value: 1 },
-      uOpacity: { value: opacity },
+      uUnit: { value: 1 },
     },
   });
 }
 
-export function SpacetimeGrid() {
-  const showSpacetimeGrid = useSimulationStore((s) => s.showSpacetimeGrid);
-  const [segments, setSegments] = useState(INITIAL_SEGMENTS);
-  const lowFpsFramesRef = useRef(0);
+function Sheet() {
+  const meshRef = useRef<THREE.Mesh>(null);
+  const material = useMemo(() => createMaterial(), []);
+  useEffect(() => () => material.dispose(), [material]);
 
-  const fillMaterial = useMemo(() => makeMaterial(0.28, false), []);
-  const wireMaterial = useMemo(() => makeMaterial(0.18, true), []);
+  const segments = currentQualitySettings().spacetimeGridSegments * 2;
+  const geometry = useMemo(
+    () => new THREE.PlaneGeometry(2, 2, segments, segments).rotateX(-Math.PI / 2),
+    [segments]
+  );
+  useEffect(() => () => geometry.dispose(), [geometry]);
 
-  useEffect(() => {
-    return () => {
-      fillMaterial.dispose();
-      wireMaterial.dispose();
-    };
-  }, [fillMaterial, wireMaterial]);
+  const { center, radius } = useSceneFrame();
 
   useFrame(() => {
-    if (!showSpacetimeGrid) return;
+    const mesh = meshRef.current;
+    if (!mesh) return;
+    const { bodies } = useSimulationStore.getState().system;
+    const heaviest =
+      bodies.length > MAX_BODIES
+        ? [...bodies].sort((a, b) => b.mass - a.mass).slice(0, MAX_BODIES)
+        : bodies;
+    const maxMass = heaviest.reduce((max, b) => Math.max(max, b.mass), 0) || 1;
 
-    const { system, fps } = useSimulationStore.getState();
-    const { bodies } = system;
-    const count = Math.min(bodies.length, MAX_BODIES);
-
-    // Scale the well strength to the system: the heaviest body should pull
-    // the sheet down a fixed visual amount regardless of unit system.
-    let maxMass = 0;
-    for (let i = 0; i < count; i++) maxMass = Math.max(maxMass, bodies[i]!.mass);
-    const eps = 4.5; // wide funnel mouth so wells read clearly at scene scale
-    const targetDepth = 14;
-    const k = maxMass > 0 ? (targetDepth * eps) / maxMass : 1;
-
-    for (const material of [fillMaterial, wireMaterial]) {
-      const u = material.uniforms;
-      const positions = u.uBodyPos!.value as THREE.Vector3[];
-      const masses = u.uBodyMass!.value as Float32Array;
-      for (let i = 0; i < count; i++) {
-        const b = bodies[i]!;
-        positions[i]!.set(b.position.x, b.position.y, b.position.z);
-        masses[i] = b.mass;
-      }
-      u.uCount!.value = count;
-      u.uK!.value = k;
-      u.uEps2!.value = eps * eps;
-      u.uMaxDepth!.value = targetDepth * 1.15;
-    }
-
-    // Degrade resolution under sustained low FPS.
-    if (fps > 0 && fps < LOW_FPS_THRESHOLD && segments > MIN_SEGMENTS) {
-      lowFpsFramesRef.current += 1;
-      if (lowFpsFramesRef.current > LOW_FPS_SUSTAIN_FRAMES) {
-        lowFpsFramesRef.current = 0;
-        setSegments((s) => Math.max(MIN_SEGMENTS, s / 2));
-      }
-    } else {
-      lowFpsFramesRef.current = 0;
-    }
+    const u = (mesh.material as THREE.ShaderMaterial).uniforms;
+    const positions = u.uBodyPos!.value as THREE.Vector3[];
+    const masses = u.uBodyMass!.value as Float32Array;
+    heaviest.forEach((body, i) => {
+      positions[i]!.set(body.position.x, body.position.y, body.position.z);
+      // Depth is relative to the heaviest body, whatever the unit system.
+      masses[i] = body.mass / maxMass;
+    });
+    u.uCount!.value = heaviest.length;
+    u.uUnit!.value = radius;
   });
 
-  if (!showSpacetimeGrid) return null;
-
-  // Never exceed the current quality tier's grid budget.
-  const effectiveSegments = Math.min(segments, currentQualitySettings().spacetimeGridSegments);
-
   return (
-    <group rotation={[-Math.PI / 2, 0, 0]} position={[0, -0.05, 0]}>
-      <mesh key={`fill-${effectiveSegments}`} material={fillMaterial}>
-        <planeGeometry args={[GRID_SIZE, GRID_SIZE, effectiveSegments, effectiveSegments]} />
-      </mesh>
-      <mesh key={`wire-${effectiveSegments}`} material={wireMaterial}>
-        <planeGeometry args={[GRID_SIZE, GRID_SIZE, effectiveSegments, effectiveSegments]} />
-      </mesh>
-    </group>
+    <mesh
+      ref={meshRef}
+      geometry={geometry}
+      material={material}
+      position={[center.x, center.y - radius * 0.02, center.z]}
+      scale={radius}
+      frustumCulled={false}
+      raycast={() => null}
+      renderOrder={-1}
+    />
   );
+}
+
+export function SpacetimeGrid() {
+  const show = useSimulationStore((s) => s.showSpacetimeGrid);
+  return show ? <Sheet /> : null;
 }

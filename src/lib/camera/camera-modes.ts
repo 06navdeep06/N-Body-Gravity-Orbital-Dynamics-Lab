@@ -1,16 +1,24 @@
 /**
- * Camera mode metadata: ids, labels and one-line descriptions for the
- * sidebar picker. The actual per-frame behavior lives in
+ * Camera modes as the View tab lists them. The actual per-frame behavior lives in
  * components/scene/CameraController.tsx.
  */
 
+import {
+  ArrowDownToLine,
+  Clapperboard,
+  LocateFixed,
+  Move3d,
+  RefreshCw,
+  Send,
+  type LucideIcon,
+} from "lucide-react";
+import type { TranslationKey } from "@/lib/i18n/translations";
 import type { CameraMode } from "@/lib/stores/simulation-store";
 
 export interface CameraModeInfo {
   id: CameraMode;
-  label: string;
-  /** Single-glyph icon used by the sidebar picker. */
-  glyph: string;
+  label: TranslationKey;
+  icon: LucideIcon;
   description: string;
   needsSelection: boolean;
 }
@@ -18,44 +26,44 @@ export interface CameraModeInfo {
 export const CAMERA_MODES: CameraModeInfo[] = [
   {
     id: "free",
-    label: "Free Orbit",
-    glyph: "🖱",
-    description: "Standard mouse orbit/zoom/pan controls.",
+    label: "camera.free",
+    icon: Move3d,
+    description: "Drag to orbit, scroll to zoom, right-drag to pan.",
     needsSelection: false,
   },
   {
     id: "follow",
-    label: "Follow Body",
-    glyph: "🎯",
-    description: "Tracks the selected body at a fixed offset.",
+    label: "camera.follow",
+    icon: LocateFixed,
+    description: "Travels with the selected body.",
     needsSelection: true,
   },
   {
     id: "topdown",
-    label: "Top-Down",
-    glyph: "⬇",
-    description: "Orthographic view straight down the Y axis — best for coplanar orbit analysis.",
+    label: "camera.topdown",
+    icon: ArrowDownToLine,
+    description: "Straight down on the orbital plane, without perspective.",
     needsSelection: false,
   },
   {
     id: "flyby",
-    label: "Flyby",
-    glyph: "📡",
-    description: "Fixed vantage point tracking the selected body as it passes.",
+    label: "camera.flyby",
+    icon: Send,
+    description: "Stands still and watches the selected body go past.",
     needsSelection: true,
   },
   {
     id: "corotating",
-    label: "Co-rotating",
-    glyph: "🔄",
-    description: "Rotates with the selected body's orbit so it appears stationary — reveals Lagrange points and resonances.",
+    label: "camera.corotating",
+    icon: RefreshCw,
+    description: "Turns with the selected body's orbit, so that it appears to hang still.",
     needsSelection: true,
   },
   {
     id: "dolly",
-    label: "Cinematic",
-    glyph: "🎬",
-    description: "Slow automated orbit of the whole system with a gentle zoom pulse.",
+    label: "camera.cinematic",
+    icon: Clapperboard,
+    description: "Circles the whole scene slowly.",
     needsSelection: false,
   },
 ];

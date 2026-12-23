@@ -8,10 +8,11 @@
  * are comparable across presets but are not distances in simulation units.
  */
 
-import { Brain, RotateCcw, X } from "lucide-react";
+import { RotateCcw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { orbitPredictor, REPLAY_CAPACITY, type MlStats } from "@/lib/ml/orbit-predictor";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { PlotCard } from "./controls";
 
 const POLL_MS = 500;
 
@@ -47,18 +48,8 @@ export function MLDashboard() {
   const fill = stats ? Math.min(100, (stats.samples / REPLAY_CAPACITY) * 100) : 0;
 
   return (
-    <div className="pointer-events-auto absolute bottom-20 right-2 z-20 w-64 max-w-[calc(100vw-1rem)] sm:bottom-16 sm:right-4 rounded-lg border border-zinc-700 bg-zinc-950/95 shadow-xl">
-      <div className="flex items-center justify-between border-b border-zinc-800 px-2.5 py-1.5">
-        <h3 className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
-          <Brain size={12} />
-          ML Predictor
-        </h3>
-        <button onClick={toggle} aria-label="Close ML dashboard" className="text-zinc-500 hover:text-zinc-200">
-          <X size={12} />
-        </button>
-      </div>
-
-      <div className="space-y-1 px-2.5 py-2 text-[10px]">
+    <PlotCard title="Neural prediction" onClose={toggle}>
+      <div className="space-y-1 px-2.5 py-2 text-xs">
         {!stats || !stats.ready ? (
           <p className="text-zinc-500">Loading TensorFlow.js…</p>
         ) : (
@@ -91,16 +82,16 @@ export function MLDashboard() {
       <div className="border-t border-zinc-800 px-2.5 py-1.5">
         <button
           onClick={() => orbitPredictor.reset()}
-          className="flex w-full items-center justify-center gap-1.5 rounded bg-zinc-800 py-1 text-[10px] text-zinc-200 hover:bg-zinc-700"
+          className="flex w-full items-center justify-center gap-1.5 rounded bg-zinc-800 py-1 text-xs text-zinc-200 hover:bg-zinc-700"
         >
           <RotateCcw size={10} />
           Reset model
         </button>
-        <p className="mt-1.5 text-[9px] leading-snug text-zinc-600">
+        <p className="mt-1.5 text-xs leading-snug text-zinc-500">
           A 3×128 MLP learning the propagator online. It will not beat RK4 — the value is seeing
           where a learned model diverges from the analytic and simulated paths.
         </p>
       </div>
-    </div>
+    </PlotCard>
   );
 }

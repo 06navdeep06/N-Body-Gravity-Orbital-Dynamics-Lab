@@ -8,10 +8,11 @@
  * been answered (`pendingRef`) — applies to both backends. If an engine
  * falls behind, frames simply skip rather than piling up a queue.
  *
- * Frame budget: if a rendered frame takes longer than 16ms (sub-60fps), the
- * loop backs off `stepsPerFrame` by one (down to a floor of 1) and logs a
- * warning, so a struggling machine degrades to slower physics rather than a
- * stalling UI.
+ * Pacing: `stepsPerFrame` means steps per 1/60 s of *wall time*, not per
+ * rendered frame. The loop accrues the steps it owes from elapsed time, so a
+ * scenario plays at the same speed on a 60 Hz laptop and a 144 Hz monitor,
+ * and a slow render does not slow the physics down with it. The only thing
+ * that shrinks a batch is the engine itself being too slow to deliver it.
  *
  * Backend selection: `computeBackend` is a *request*. The GPU is used only
  * when it initialized successfully; otherwise the loop silently stays on the
@@ -39,10 +40,20 @@ import {
 } from "@/lib/stores/simulation-store";
 import { useTimelineStore } from "@/lib/stores/timeline-store";
 
-const FRAME_BUDGET_MS = 16;
 const HISTORY_PUSH_INTERVAL_MS = 200;
-/** Consecutive sub-budget frames before physics work is reduced. */
-const SLOW_FRAME_STREAK = 90;
+/** Trail samples per second of wall time; 600 points then span 20 s. */
+const TRAIL_INTERVAL_MS = 1000 / 30;
+/** Nominal tick that `stepsPerFrame` is defined against. */
+const TICK_MS = 1000 / 60;
+/**
+ * Longest stretch of wall time a single batch may catch up on. Returning to a
+ * background tab must not trigger a burst of thousands of steps.
+ */
+const MAX_CATCHUP_MS = 50;
+/** A batch is trimmed to what the engine can finish in about this long. */
+const TARGET_BATCH_MS = 28;
+/** How often the FPS readout is refreshed. */
+const FPS_INTERVAL_MS = 250;
 
 /** Shared post-step bookkeeping for whichever engine produced the state. */
 function applyResult(
@@ -55,6 +66,7 @@ function applyResult(
     disruptionEvents?: TidalDisruptionEvent[];
     metricsPrecomputed?: ReturnType<typeof calculateEnergyMetrics>;
     lastHistoryPushRef: { current: number };
+    lastTrailPushRef: { current: number };
   }
 ): void {
   const store = useSimulationStore.getState();
@@ -62,37 +74,43 @@ function applyResult(
   // timeline scrub) — discard rather than clobber the new one.
   if (options.generation !== store.generation) return;
 
-  store.applyPhysicsResult(state);
-  store.setEnergyMetrics(options.metricsPrecomputed ?? calculateEnergyMetrics(state));
-  store.setWorkerStepMs(options.stepMs);
-  store.addSimTime(options.elapsedDt);
-  if (options.collisionEvents && options.collisionEvents.length > 0) {
-    store.recordCollisions(options.collisionEvents);
+  const metrics = options.metricsPrecomputed ?? calculateEnergyMetrics(state);
+  const simTime = store.simTime + options.elapsedDt;
+  const now = performance.now();
+
+  let trailPoints: Record<string, Vector3D> | undefined;
+  if (store.showTrails && now - options.lastTrailPushRef.current >= TRAIL_INTERVAL_MS) {
+    options.lastTrailPushRef.current = now;
+    trailPoints = {};
+    for (const body of state.bodies) {
+      if (!body.isFixed) trailPoints[body.id] = body.position;
+    }
   }
-  if (options.disruptionEvents && options.disruptionEvents.length > 0) {
-    store.recordDisruptions(options.disruptionEvents);
-  }
+
+  store.applyStep({
+    system: state,
+    energyMetrics: metrics,
+    workerStepMs: options.stepMs,
+    elapsedDt: options.elapsedDt,
+    collisionEvents: options.collisionEvents,
+    disruptionEvents: options.disruptionEvents,
+    trailPoints,
+  });
+
   if (store.showPhaseSpace) poincareRecorder.record(state, store.primaryBodyId);
-  analyticsRecorder.record(state, options.metricsPrecomputed ?? null, store.simTime, store.selectedBodyId);
+  analyticsRecorder.record(state, metrics, simTime, store.selectedBodyId);
   if (store.showMlPredictions) {
     // Horizon matches MLTrajectory's per-step advance.
-    orbitPredictor.observe(state, store.simTime, state.timeStep * 40);
+    orbitPredictor.observe(state, simTime, state.timeStep * 40);
   }
   if (store.showGwStrain) {
     gwAnalyser.speedOfLight = store.speedOfLight;
-    gwAnalyser.push(state, state.G, store.simTime);
+    gwAnalyser.push(state, state.G, simTime);
   }
 
-  if (store.showTrails) {
-    const points: Record<string, Vector3D> = {};
-    for (const body of state.bodies) points[body.id] = body.position;
-    store.appendTrailPoints(points);
-  }
-
-  const now = performance.now();
   if (now - options.lastHistoryPushRef.current > HISTORY_PUSH_INTERVAL_MS) {
     options.lastHistoryPushRef.current = now;
-    useTimelineStore.getState().pushState(state);
+    useTimelineStore.getState().pushState(state, simTime);
   }
 }
 
@@ -104,7 +122,15 @@ export function usePhysicsWorker() {
   const lastFrameTimeRef = useRef<number>(0);
   const lastHistoryPushRef = useRef<number>(0);
   const requestIdRef = useRef(0);
-  const slowFrameStreakRef = useRef(0);
+  const lastTrailPushRef = useRef<number>(0);
+  const lastFpsRef = useRef<number>(0);
+  /** Fractional integration steps owed to the simulation. */
+  const stepDebtRef = useRef(0);
+  /** Smoothed engine cost of one step, in ms; 0 until measured. */
+  const stepCostRef = useRef(0);
+  const batchStepsRef = useRef(1);
+  /** Where the adaptive-timestep controller left off, and for which scene. */
+  const adaptiveRef = useRef<{ dt: number; generation: number; nominal: number } | null>(null);
 
   // --- CPU worker ---------------------------------------------------------
   useEffect(() => {
@@ -120,6 +146,14 @@ export function usePhysicsWorker() {
         return;
       }
 
+      const cost = data.stepMs / Math.max(1, batchStepsRef.current);
+      stepCostRef.current = stepCostRef.current === 0 ? cost : stepCostRef.current * 0.8 + cost * 0.2;
+      adaptiveRef.current = {
+        dt: data.adaptiveDt,
+        generation: data.generation,
+        nominal: data.state.timeStep,
+      };
+
       applyResult(data.state, {
         generation: data.generation,
         stepMs: data.stepMs,
@@ -128,10 +162,12 @@ export function usePhysicsWorker() {
         disruptionEvents: data.disruptionEvents,
         metricsPrecomputed: data.metrics,
         lastHistoryPushRef,
+        lastTrailPushRef,
       });
     };
 
     worker.onerror = (event) => {
+      pendingRef.current = false;
       console.error("[physics worker] uncaught error:", event.message);
     };
 
@@ -179,28 +215,30 @@ export function usePhysicsWorker() {
       // Rolling 60-frame average rather than the instantaneous reciprocal:
       // a single long frame should not read as a permanent FPS collapse.
       const fps = profiler.frame(now);
-      if (fps > 0) store.setFps(fps);
-
-      // Back off physics work only on a *sustained* budget overrun. Reacting
-      // to a single long frame (a GC pause, a preset load) would ratchet
-      // stepsPerFrame down to 1 and never recover it.
-      if (fps > 0 && fps < 1000 / FRAME_BUDGET_MS && store.stepsPerFrame > 1) {
-        slowFrameStreakRef.current += 1;
-        if (slowFrameStreakRef.current > SLOW_FRAME_STREAK) {
-          slowFrameStreakRef.current = 0;
-          const reduced = store.stepsPerFrame - 1;
-          store.setStepsPerFrame(reduced);
-          console.warn(
-            `[physics] sustained frame budget overrun (${fps.toFixed(0)} fps); reducing stepsPerFrame to ${reduced}`
-          );
-        }
-      } else {
-        slowFrameStreakRef.current = 0;
+      if (fps > 0 && now - lastFpsRef.current > FPS_INTERVAL_MS) {
+        lastFpsRef.current = now;
+        store.setFps(fps);
       }
-      void frameMs;
 
       const bodyCount = store.system.bodies.length;
-      if (!store.isRunning || pendingRef.current || bodyCount === 0) return;
+      if (!store.isRunning || bodyCount === 0) {
+        stepDebtRef.current = 0;
+        return;
+      }
+
+      // Accrue even while a batch is in flight, so its duration is made up.
+      stepDebtRef.current = Math.min(
+        stepDebtRef.current + (frameMs / TICK_MS) * store.stepsPerFrame,
+        (MAX_CATCHUP_MS / TICK_MS) * store.stepsPerFrame
+      );
+      if (pendingRef.current) return;
+
+      const affordable =
+        stepCostRef.current > 0 ? Math.max(1, Math.floor(TARGET_BATCH_MS / stepCostRef.current)) : Infinity;
+      const steps = Math.min(Math.floor(stepDebtRef.current), affordable);
+      if (steps < 1) return;
+      stepDebtRef.current -= steps;
+      batchStepsRef.current = steps;
 
       const gpu = gpuRef.current;
       // Requested GPU, or auto-promoted for a big system — but only if the
@@ -216,7 +254,6 @@ export function usePhysicsWorker() {
         pendingRef.current = true;
         const generation = store.generation;
         const state = store.system;
-        const steps = store.stepsPerFrame;
         const startedAt = performance.now();
 
         void gpu
@@ -244,6 +281,7 @@ export function usePhysicsWorker() {
               collisionEvents: events,
               disruptionEvents,
               lastHistoryPushRef,
+              lastTrailPushRef,
             });
           })
           .catch((error: unknown) => {
@@ -268,12 +306,19 @@ export function usePhysicsWorker() {
         requestId: requestIdRef.current,
         generation: store.generation,
         state: store.system,
-        steps: store.stepsPerFrame,
+        steps,
         useOctree: store.useOctree,
         theta: store.theta,
         enableGR: store.enableGR,
         speedOfLight: store.speedOfLight,
         adaptiveTimestep: store.adaptiveTimestep,
+        // Only meaningful for the same scene at the same requested timestep;
+        // anything else restarts the controller from the top.
+        adaptiveDt:
+          adaptiveRef.current?.generation === store.generation &&
+          adaptiveRef.current.nominal === store.system.timeStep
+            ? adaptiveRef.current.dt
+            : undefined,
         enableTidalDisruption: store.enableTidalDisruption,
       };
       workerRef.current.postMessage(request);

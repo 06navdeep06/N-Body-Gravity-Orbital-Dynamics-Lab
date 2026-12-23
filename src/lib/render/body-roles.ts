@@ -15,7 +15,7 @@
 import type { CelestialBody } from "@/lib/physics/types";
 import type { RenderFeatures } from "./quality-preset";
 
-export type BodyRole = "featured" | "debris" | "instanced";
+export type BodyRole = "featured" | "debris" | "instanced" | "glow";
 
 /**
  * Below this fraction of the largest body's radius, a small body is a
@@ -61,6 +61,11 @@ export function assignBodyRoles(
   const featured: number[] = [];
   const debris: number[] = [];
 
+  // Point sources belong to <GlowPoints /> at every quality level.
+  for (let i = 0; i < bodies.length; i++) {
+    if (bodies[i]!.isLuminous) roles[i] = "glow";
+  }
+
   let maxRadius = 0;
   for (const body of bodies) {
     if (body.radius > maxRadius) maxRadius = body.radius;
@@ -74,7 +79,7 @@ export function assignBodyRoles(
 
     for (let i = 0; i < bodies.length; i++) {
       const body = bodies[i]!;
-      if (excludedIds?.has(body.id)) continue;
+      if (excludedIds?.has(body.id) || roles[i] === "glow") continue;
       if (body.isFragment) fragments.push(i);
       else if (body.radius <= smallThreshold) small.push(i);
     }

@@ -30,7 +30,7 @@ import { assignBodyRoles } from "@/lib/render/body-roles";
 import { currentRenderFeatures } from "@/lib/render/quality-preset";
 import { useA11yStore } from "@/lib/stores/a11y-store";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
-import { findBlackHoles } from "./BlackHole";
+import { findBlackHoles } from "./black-hole-geometry";
 
 const CAPACITY = 1000;
 const dummy = new THREE.Object3D();
@@ -38,7 +38,6 @@ const tmpColor = new THREE.Color();
 
 export function Bodies() {
   const meshRef = useRef<THREE.InstancedMesh>(null);
-  const selectedRef = useRef<THREE.Mesh>(null);
   const selectBody = useSimulationStore((s) => s.selectBody);
   const segments = currentQualitySettings().sphereSegments;
 
@@ -50,7 +49,6 @@ export function Bodies() {
 
     const {
       system,
-      selectedBodyId: selectedId,
       visualRadiusScale,
       maxDisplayRadius,
       speedOfLight,
@@ -80,7 +78,8 @@ export function Bodies() {
         dummy.position.set(body.position.x, body.position.y, body.position.z);
         // A body claimed by another renderer keeps its slot (so instanceId
         // still maps to the body index for picking) but draws nothing.
-        dummy.scale.setScalar(roles[i] === "instanced" ? displayRadius(body.radius) : 0);
+        const drawn = roles[i] === "instanced" && !scratch.blackHoleIds.has(body.id);
+        dummy.scale.setScalar(drawn ? displayRadius(body.radius) : 0);
         dummy.updateMatrix();
         mesh.setMatrixAt(i, dummy.matrix);
         // Color-blind mode remaps to the Okabe-Ito palette keyed by body id,
@@ -99,18 +98,6 @@ export function Bodies() {
     mesh.instanceMatrix.needsUpdate = true;
     if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
     mesh.count = visibleCount;
-
-    const selectedMesh = selectedRef.current;
-    if (selectedMesh) {
-      const selected = bodies.find((b) => b.id === selectedId);
-      if (selected) {
-        selectedMesh.visible = true;
-        selectedMesh.position.set(selected.position.x, selected.position.y, selected.position.z);
-        selectedMesh.scale.setScalar(displayRadius(selected.radius) * 1.6);
-      } else {
-        selectedMesh.visible = false;
-      }
-    }
   });
 
   const handleClick = (event: ThreeEvent<MouseEvent>) => {
@@ -121,7 +108,6 @@ export function Bodies() {
   };
 
   return (
-    <>
       <instancedMesh
         key={`bodies-${segments}`}
         ref={meshRef}
@@ -132,10 +118,5 @@ export function Bodies() {
         <sphereGeometry args={[1, segments, Math.max(8, Math.round(segments * 0.75))]} />
         <meshStandardMaterial roughness={0.55} metalness={0.15} />
       </instancedMesh>
-      <mesh ref={selectedRef} visible={false}>
-        <sphereGeometry args={[1, 16, 16]} />
-        <meshBasicMaterial color="#38bdf8" wireframe transparent opacity={0.85} />
-      </mesh>
-    </>
   );
 }

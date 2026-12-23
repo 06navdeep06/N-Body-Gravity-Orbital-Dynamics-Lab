@@ -11,6 +11,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { beginPlot } from "@/lib/utils/canvas";
 
 export type ChartKind = "line" | "scatter" | "histogram" | "heatmap";
 
@@ -31,7 +32,6 @@ export interface ChartSeries {
 export interface CanvasChartProps {
   kind: ChartKind;
   series: ChartSeries[];
-  width?: number;
   height?: number;
   xLabel?: string;
   yLabel?: string;
@@ -46,10 +46,10 @@ export interface CanvasChartProps {
   emptyMessage?: string;
 }
 
-const PAD_L = 46;
+const PAD_L = 62;
 const PAD_R = 10;
-const PAD_T = 10;
-const PAD_B = 28;
+const PAD_T = 24;
+const PAD_B = 34;
 
 interface Viewport {
   /** Horizontal zoom factor and pan offset, in data units. */
@@ -66,17 +66,17 @@ function niceTick(span: number): number {
   return step * magnitude;
 }
 
-function formatTick(value: number): string {
-  if (value === 0) return "0";
+/** Enough decimals to tell neighbouring ticks apart, and no more. */
+function formatTick(value: number, step: number): string {
+  if (Math.abs(value) < step * 1e-6) return "0";
   const abs = Math.abs(value);
   if (abs >= 1e5 || abs < 1e-3) return value.toExponential(1);
-  return Number(value.toPrecision(4)).toString();
+  return value.toFixed(Math.min(7, Math.max(0, -Math.floor(Math.log10(step) + 1e-9))));
 }
 
 export function CanvasChart({
   kind,
   series,
-  width = 420,
   height = 200,
   xLabel,
   yLabel,
@@ -87,26 +87,33 @@ export function CanvasChart({
   emptyMessage = "no data yet",
 }: CanvasChartProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const [width, setWidth] = useState(420);
+
+  // As wide as its panel; the drawing is redone, not stretched.
+  useEffect(() => {
+    const parent = canvasRef.current?.parentElement;
+    if (!parent) return;
+    const observer = new ResizeObserver(([entry]) => setWidth(Math.floor(entry!.contentRect.width)));
+    observer.observe(parent);
+    return () => observer.disconnect();
+  }, []);
+
   const [viewport, setViewport] = useState<Viewport>({ zoom: 1, panX: 0 });
   const dragRef = useRef<{ startX: number; basePan: number } | null>(null);
 
   const draw = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext("2d");
+    const ctx = beginPlot(canvas, width, height);
     if (!ctx) return;
-
-    ctx.clearRect(0, 0, width, height);
-    ctx.fillStyle = "rgba(6,8,16,0.96)";
-    ctx.fillRect(0, 0, width, height);
 
     const plotW = width - PAD_L - PAD_R;
     const plotH = height - PAD_T - PAD_B;
 
     const allPoints = series.flatMap((s) => s.points);
     if (allPoints.length === 0) {
-      ctx.fillStyle = "rgba(140,150,170,0.7)";
-      ctx.font = "10px monospace";
+      ctx.fillStyle = "#a8a29e";
+      ctx.font = "12px sans-serif";
       ctx.fillText(emptyMessage, PAD_L + 8, height / 2);
       return;
     }
@@ -159,15 +166,15 @@ export function CanvasChart({
     ctx.strokeStyle = "rgba(120,130,150,0.14)";
     ctx.lineWidth = 1;
     const yStep = niceTick(yHi - yLo);
-    ctx.font = "8px monospace";
+    ctx.font = "11px sans-serif";
     for (let v = Math.ceil(yLo / yStep) * yStep; v <= yHi; v += yStep) {
       const y = PAD_T + plotH - ((v - yLo) / (yHi - yLo || 1)) * plotH;
       ctx.beginPath();
       ctx.moveTo(PAD_L, y);
       ctx.lineTo(width - PAD_R, y);
       ctx.stroke();
-      ctx.fillStyle = "rgba(160,170,190,0.85)";
-      ctx.fillText(formatTick(logY ? Math.pow(10, v) : v), 2, y + 3);
+      ctx.fillStyle = "#a8a29e";
+      ctx.fillText(logY ? Math.pow(10, v).toExponential(0) : formatTick(v, yStep), 16, y + 4);
     }
 
     const xStep = niceTick(xHi - xLo);
@@ -179,8 +186,8 @@ export function CanvasChart({
       ctx.moveTo(x, PAD_T);
       ctx.lineTo(x, PAD_T + plotH);
       ctx.stroke();
-      ctx.fillStyle = "rgba(160,170,190,0.85)";
-      ctx.fillText(formatTick(v), x - 10, height - PAD_B + 11);
+      ctx.fillStyle = "#a8a29e";
+      ctx.fillText(formatTick(v, xStep), x - 10, height - PAD_B + 14);
     }
 
     ctx.strokeStyle = "rgba(140,150,170,0.5)";
@@ -248,31 +255,31 @@ export function CanvasChart({
     ctx.restore();
 
     // --- labels + legend ---------------------------------------------------
-    ctx.fillStyle = "rgba(170,180,200,0.9)";
-    ctx.font = "9px monospace";
-    if (xLabel) ctx.fillText(xLabel, PAD_L + plotW / 2 - xLabel.length * 2.5, height - 3);
+    ctx.fillStyle = "#a8a29e";
+    ctx.font = "11px sans-serif";
+    if (xLabel) ctx.fillText(xLabel, PAD_L + plotW / 2 - xLabel.length * 2.5, height - 5);
     if (yLabel) {
       ctx.save();
-      ctx.translate(9, PAD_T + plotH / 2 + yLabel.length * 2.5);
+      ctx.translate(11, PAD_T + plotH / 2 + yLabel.length * 2.5);
       ctx.rotate(-Math.PI / 2);
       ctx.fillText(yLabel, 0, 0);
       ctx.restore();
     }
 
     if (series.length > 1) {
-      let lx = PAD_L + 4;
+      let lx = PAD_L;
       for (const s of series) {
         ctx.strokeStyle = s.color;
         ctx.lineWidth = 2;
         ctx.setLineDash(s.dash ?? []);
         ctx.beginPath();
-        ctx.moveTo(lx, PAD_T + 6);
-        ctx.lineTo(lx + 12, PAD_T + 6);
+        ctx.moveTo(lx, 12);
+        ctx.lineTo(lx + 14, 12);
         ctx.stroke();
         ctx.setLineDash([]);
-        ctx.fillStyle = "rgba(200,205,220,0.95)";
-        ctx.fillText(s.label, lx + 15, PAD_T + 9);
-        lx += 18 + s.label.length * 5.4;
+        ctx.fillStyle = "#e7e5e4";
+        ctx.fillText(s.label, lx + 19, 16);
+        lx += 34 + ctx.measureText(s.label).width;
       }
     }
   }, [
@@ -288,9 +295,8 @@ export function CanvasChart({
   return (
     <canvas
       ref={canvasRef}
-      width={width}
-      height={height}
-      className={`block rounded border border-zinc-800 ${supportsZoom ? "cursor-ew-resize" : ""}`}
+      style={{ width, height }}
+      className={`block ${supportsZoom ? "cursor-ew-resize" : ""}`}
       role="img"
       aria-label={`${kind} chart${yLabel ? ` of ${yLabel}` : ""}${xLabel ? ` against ${xLabel}` : ""}`}
       onWheel={(e) => {

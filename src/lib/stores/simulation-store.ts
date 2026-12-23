@@ -24,6 +24,21 @@ export type ComputeBackend = "cpu-worker" | "gpu-webgpu";
 /** Body count above which the GPU path is auto-selected when available. */
 export const GPU_AUTO_THRESHOLD = 500;
 
+/** Integration steps per 1/60 s of wall time when a scenario doesn't specify. */
+export const DEFAULT_STEPS_PER_FRAME = 4;
+
+/** Everything one batch of physics steps produced, applied in a single update. */
+export interface StepResult {
+  system: SystemState;
+  energyMetrics: EnergyMetrics;
+  workerStepMs: number;
+  elapsedDt: number;
+  collisionEvents?: CollisionEvent[];
+  disruptionEvents?: TidalDisruptionEvent[];
+  /** Newest trail sample per body; omit on batches that shouldn't record one. */
+  trailPoints?: Record<string, Vector3D>;
+}
+
 /** Simulation-unit speed of light used when a preset doesn't specify one. */
 export const DEFAULT_SPEED_OF_LIGHT = 60;
 
@@ -39,10 +54,30 @@ export interface PlannedTransfer {
   transferTime: number;
 }
 
+/** Panels and scene overlays a scenario can switch on when it loads. */
+export type ScenarioOverlay = "showGwStrain" | "showRocheLimits" | "showSpacetimeGrid";
+
+export type ScenarioCategory = "orbits" | "many-body" | "relativity";
+
+/** Opening shot for a scenario; the camera fits `radius` to the free viewport. */
+export interface ScenarioView {
+  /** Radius around the scene centre, in sim units, that must be visible. */
+  radius: number;
+  /** Camera height above the orbital plane, in degrees. */
+  elevation?: number;
+  /** Camera bearing around the vertical axis, in degrees. */
+  azimuth?: number;
+}
+
 export interface Preset {
   id: string;
   name: string;
   description: string;
+  category: ScenarioCategory;
+  view: ScenarioView;
+  /** Integration steps per 1/60 s of wall time. Defaults to `DEFAULT_STEPS_PER_FRAME`. */
+  stepsPerFrame?: number;
+  overlays?: ScenarioOverlay[];
   state: SystemState;
   /** Optional store overrides applied when this preset loads (e.g. Mercury Precession enabling GR). */
   enableGR?: boolean;
@@ -55,6 +90,17 @@ export interface Preset {
   timeUnit?: { label: string; earthDaysPerUnit: number };
   /** Turns on tidal disruption when this preset loads. */
   enableTidalDisruption?: boolean;
+}
+
+export interface NominalSettings {
+  timeStep: number;
+  G: number;
+  softening: number;
+  stepsPerFrame: number;
+}
+
+function nominalFor(system: SystemState, stepsPerFrame = DEFAULT_STEPS_PER_FRAME): NominalSettings {
+  return { timeStep: system.timeStep, G: system.G, softening: system.softening, stepsPerFrame };
 }
 
 interface SimulationState {
@@ -70,6 +116,21 @@ interface SimulationState {
    * switch and silently overwrite the new one.
    */
   generation: number;
+  /**
+   * Bumped when the scene is replaced by a *different* scene (preset,
+   * generator, script, share link) — the camera reframes on it. Edits and
+   * timeline scrubs leave it alone so the user keeps their viewpoint.
+   */
+  sceneEpoch: number;
+  /**
+   * The scene's own settings, before any slider moved. Controls work relative
+   * to these: units differ so much between scenes that no absolute range fits.
+   */
+  nominal: NominalSettings;
+  /** The loaded scenario's opening shot, or null to fit the bodies. */
+  view: ScenarioView | null;
+  /** Total energy when the scene was loaded or last edited; drift is measured from it. */
+  referenceEnergy: number | null;
 
   isRunning: boolean;
   stepsPerFrame: number;
@@ -95,6 +156,9 @@ interface SimulationState {
   showGwStrain: boolean;
   showLensing: boolean;
   showMlPredictions: boolean;
+  showLabels: boolean;
+  /** Overlays currently on because the scenario asked for them. */
+  scenarioOverlays: ScenarioOverlay[];
 
   /** Requested backend; `activeBackend` is what actually ended up running. */
   computeBackend: ComputeBackend;
@@ -128,10 +192,14 @@ interface SimulationState {
   workerStepMs: number;
 
   // --- actions ---
-  /** External replacement of the system (timeline scrub, snapshot restore) — bumps `generation`. */
+  /** Replaces the scene with one that is no preset (generator, script, share link). */
   setSystem: (system: SystemState) => void;
+  /** Rewinds the *same* scene to an earlier state (timeline scrub, snapshot restore). */
+  restoreState: (system: SystemState, simTime: number) => void;
   /** Applies a physics worker's step result — does NOT bump `generation` (it's not an external reset). */
   applyPhysicsResult: (system: SystemState) => void;
+  /** Applies one batch of physics steps as a single store update. */
+  applyStep: (result: StepResult) => void;
   addBody: (body: CelestialBody) => void;
   removeBody: (id: string) => void;
   updateBody: (id: string, patch: Partial<CelestialBody>) => void;
@@ -168,6 +236,7 @@ interface SimulationState {
   toggleShowGwStrain: () => void;
   toggleShowLensing: () => void;
   toggleShowMlPredictions: () => void;
+  toggleShowLabels: () => void;
 
   setComputeBackend: (backend: ComputeBackend) => void;
   setGpuInfo: (info: { adapterLabel: string; maxBodies: number } | null) => void;
@@ -180,18 +249,13 @@ interface SimulationState {
 
   setCameraMode: (mode: CameraMode) => void;
   setVisualRadiusScale: (s: number) => void;
-  addSimTime: (dt: number) => void;
   setPlannedTransfer: (t: PlannedTransfer | null) => void;
   setTransferPlannerOpen: (open: boolean) => void;
 
   appendTrailPoints: (points: Record<string, Vector3D>) => void;
   clearTrails: () => void;
 
-  recordCollisions: (events: CollisionEvent[]) => void;
-  recordDisruptions: (events: TidalDisruptionEvent[]) => void;
-  setEnergyMetrics: (metrics: EnergyMetrics) => void;
   setFps: (fps: number) => void;
-  setWorkerStepMs: (ms: number) => void;
 }
 
 const DEFAULT_SYSTEM: SystemState = {
@@ -201,13 +265,41 @@ const DEFAULT_SYSTEM: SystemState = {
   softening: 0.05,
 };
 
-export const useSimulationStore = create<SimulationState>((set, get) => ({
+/** Appends one point per body, dropping the oldest once a trail is full. */
+function extendTrails(
+  trails: Record<string, Vector3D[]>,
+  points: Record<string, Vector3D>
+): Record<string, Vector3D[]> {
+  const next = { ...trails };
+  for (const id in points) {
+    const existing = next[id];
+    const kept = existing
+      ? existing.slice(existing.length >= MAX_TRAIL_LENGTH ? existing.length - MAX_TRAIL_LENGTH + 1 : 0)
+      : [];
+    kept.push(points[id]!);
+    next[id] = kept;
+  }
+  return next;
+}
+
+function overlayFlags(
+  keys: ScenarioOverlay[],
+  value: boolean
+): Partial<Record<ScenarioOverlay, boolean>> {
+  return Object.fromEntries(keys.map((key) => [key, value]));
+}
+
+export const useSimulationStore = create<SimulationState>((set) => ({
   system: DEFAULT_SYSTEM,
   presetId: "empty",
   generation: 0,
+  sceneEpoch: 0,
+  nominal: nominalFor(DEFAULT_SYSTEM),
+  view: null,
+  referenceEnergy: null,
 
   isRunning: false,
-  stepsPerFrame: 4,
+  stepsPerFrame: DEFAULT_STEPS_PER_FRAME,
   useOctree: true,
   theta: 0.5,
   adaptiveTimestep: false,
@@ -230,6 +322,8 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
   showGwStrain: false,
   showLensing: true,
   showMlPredictions: false,
+  showLabels: true,
+  scenarioOverlays: [],
 
   computeBackend: "cpu-worker",
   activeBackend: "cpu-worker",
@@ -263,13 +357,72 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
   // is no longer any preset, so clear `presetId` — otherwise the sidebar
   // keeps naming a preset that is not what is loaded.
   setSystem: (system) =>
-    set((s) => ({ system, presetId: "custom", generation: s.generation + 1 })),
+    set((s) => ({
+      system,
+      presetId: "custom",
+      nominal: nominalFor(system),
+      stepsPerFrame: DEFAULT_STEPS_PER_FRAME,
+      cameraMode: "free",
+      generation: s.generation + 1,
+      sceneEpoch: s.sceneEpoch + 1,
+      view: null,
+      referenceEnergy: null,
+      selectedBodyId: null,
+      primaryBodyId: null,
+      trails: {},
+      simTime: 0,
+      collisionEvents: [],
+      disruptionEvents: [],
+      energyMetrics: null,
+    })),
+
+  restoreState: (system, simTime) =>
+    set((s) => ({
+      system,
+      simTime,
+      generation: s.generation + 1,
+      // Trails drawn after this moment belong to a future that no longer
+      // applies, and energy has to be re-read from the restored state.
+      trails: {},
+      energyMetrics: null,
+    })),
+
   applyPhysicsResult: (system) => set({ system }),
+
+  applyStep: (result) =>
+    set((s) => ({
+      system: {
+        ...result.system,
+        // The user may have moved these sliders while the batch was in
+        // flight. The worker echoes the values it was sent; the store's are
+        // newer and must win, or the drag snaps back.
+        timeStep: s.system.timeStep,
+        G: s.system.G,
+        softening: s.system.softening,
+      },
+      energyMetrics: result.energyMetrics,
+      // Mergers and disruptions genuinely change mechanical energy, so the
+      // drift readout restarts from there instead of blaming the integrator.
+      referenceEnergy:
+        s.referenceEnergy === null || result.collisionEvents?.length || result.disruptionEvents?.length
+          ? result.energyMetrics.totalEnergy
+          : s.referenceEnergy,
+      workerStepMs: result.workerStepMs,
+      simTime: s.simTime + result.elapsedDt,
+      collisionEvents: result.collisionEvents?.length
+        ? [...result.collisionEvents, ...s.collisionEvents].slice(0, MAX_COLLISION_LOG)
+        : s.collisionEvents,
+      disruptionEvents: result.disruptionEvents?.length
+        ? [...result.disruptionEvents, ...s.disruptionEvents].slice(0, MAX_COLLISION_LOG)
+        : s.disruptionEvents,
+      trails: result.trailPoints ? extendTrails(s.trails, result.trailPoints) : s.trails,
+    })),
 
   addBody: (body) =>
     set((s) => ({
       system: { ...s.system, bodies: [...s.system.bodies, body] },
       generation: s.generation + 1,
+      referenceEnergy: null,
     })),
 
   removeBody: (id) =>
@@ -277,6 +430,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
       system: { ...s.system, bodies: s.system.bodies.filter((b) => b.id !== id) },
       selectedBodyId: s.selectedBodyId === id ? null : s.selectedBodyId,
       generation: s.generation + 1,
+      referenceEnergy: null,
     })),
 
   updateBody: (id, patch) =>
@@ -285,6 +439,10 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
         ...s.system,
         bodies: s.system.bodies.map((b) => (b.id === id ? { ...b, ...patch } : b)),
       },
+      // Without this the batch already in flight lands a frame later and
+      // silently reverts the edit.
+      generation: s.generation + 1,
+      referenceEnergy: null,
     })),
 
   selectBody: (id) => set({ selectedBodyId: id }),
@@ -296,13 +454,24 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
 
   loadPreset: (preset) =>
     set((s) => ({
+      // Overlays the outgoing scenario switched on leave with it; ones the
+      // user switched on by hand stay.
+      ...overlayFlags(s.scenarioOverlays, false),
+      ...overlayFlags(preset.overlays ?? [], true),
+      scenarioOverlays: (preset.overlays ?? []).filter((key) => !s[key] || s.scenarioOverlays.includes(key)),
+      sceneEpoch: s.sceneEpoch + 1,
+      view: preset.view,
+      nominal: nominalFor(preset.state, preset.stepsPerFrame),
+      referenceEnergy: null,
+      stepsPerFrame: preset.stepsPerFrame ?? DEFAULT_STEPS_PER_FRAME,
+      cameraMode: "free",
       system: preset.state,
       presetId: preset.id,
       selectedBodyId: null,
       primaryBodyId: null,
       trails: {},
       collisionEvents: [],
-  disruptionEvents: [],
+      disruptionEvents: [],
       energyMetrics: null,
       isRunning: false,
       enableGR: preset.enableGR ?? false,
@@ -320,9 +489,11 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
     })),
 
   setTimeStep: (dt) => set((s) => ({ system: { ...s.system, timeStep: dt } })),
-  setG: (g) => set((s) => ({ system: { ...s.system, G: g } })),
-  setSoftening: (softening) => set((s) => ({ system: { ...s.system, softening } })),
-  setStepsPerFrame: (n) => set({ stepsPerFrame: Math.max(1, Math.round(n)) }),
+  setG: (g) => set((s) => ({ system: { ...s.system, G: g }, referenceEnergy: null })),
+  setSoftening: (softening) =>
+    set((s) => ({ system: { ...s.system, softening }, referenceEnergy: null })),
+  // Fractions are fine: the loop accrues owed steps and runs whole ones.
+  setStepsPerFrame: (n) => set({ stepsPerFrame: Math.max(0.05, n) }),
   setUseOctree: (useOctree) => set({ useOctree }),
   setTheta: (theta) => set({ theta }),
   setAdaptiveTimestep: (adaptiveTimestep) => set({ adaptiveTimestep }),
@@ -342,6 +513,7 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
   toggleShowGwStrain: () => set((s) => ({ showGwStrain: !s.showGwStrain })),
   toggleShowLensing: () => set((s) => ({ showLensing: !s.showLensing })),
   toggleShowMlPredictions: () => set((s) => ({ showMlPredictions: !s.showMlPredictions })),
+  toggleShowLabels: () => set((s) => ({ showLabels: !s.showLabels })),
 
   setComputeBackend: (computeBackend) => set({ computeBackend }),
   setActiveBackend: (activeBackend) => set({ activeBackend }),
@@ -359,36 +531,12 @@ export const useSimulationStore = create<SimulationState>((set, get) => ({
 
   setCameraMode: (cameraMode) => set({ cameraMode }),
   setVisualRadiusScale: (visualRadiusScale) => set({ visualRadiusScale }),
-  addSimTime: (dt) => set((s) => ({ simTime: s.simTime + dt })),
   setPlannedTransfer: (plannedTransfer) => set({ plannedTransfer }),
   setTransferPlannerOpen: (transferPlannerOpen) => set({ transferPlannerOpen }),
 
-  appendTrailPoints: (points) =>
-    set((s) => {
-      const trails = { ...s.trails };
-      for (const [id, point] of Object.entries(points)) {
-        const existing = trails[id] ?? [];
-        const next = existing.length >= MAX_TRAIL_LENGTH ? existing.slice(1) : existing;
-        trails[id] = [...next, point];
-      }
-      return { trails };
-    }),
+  appendTrailPoints: (points) => set((s) => ({ trails: extendTrails(s.trails, points) })),
 
   clearTrails: () => set({ trails: {} }),
 
-  recordCollisions: (events) => {
-    if (events.length === 0) return;
-    const s = get();
-    set({ collisionEvents: [...events, ...s.collisionEvents].slice(0, MAX_COLLISION_LOG) });
-  },
-
-  recordDisruptions: (events) => {
-    if (events.length === 0) return;
-    const s = get();
-    set({ disruptionEvents: [...events, ...s.disruptionEvents].slice(0, MAX_COLLISION_LOG) });
-  },
-
-  setEnergyMetrics: (energyMetrics) => set({ energyMetrics }),
   setFps: (fps) => set({ fps }),
-  setWorkerStepMs: (workerStepMs) => set({ workerStepMs }),
 }));

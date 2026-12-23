@@ -21,7 +21,11 @@ export interface PhysicsStepRequest {
   state: SystemState;
   /** Number of RK4 steps to integrate before replying. Defaults to 1. */
   steps?: number;
-  /** Use the Barnes-Hut octree instead of direct summation. Defaults to true. Ignored when `enableGR` is set. */
+  /**
+   * Allow the Barnes-Hut octree. It engages only above `OCTREE_CROSSOVER`
+   * bodies, where it is actually faster than direct summation. Defaults to
+   * true. Ignored when `enableGR` is set.
+   */
   useOctree?: boolean;
   /** Barnes-Hut opening angle. Defaults to octree.ts's DEFAULT_THETA (0.5). */
   theta?: number;
@@ -36,6 +40,12 @@ export interface PhysicsStepRequest {
    * encounters. Defaults to false.
    */
   adaptiveTimestep?: boolean;
+  /**
+   * Timestep the adaptive controller had reached at the end of the previous
+   * batch. `state.timeStep` stays the user's requested value, which is the
+   * ceiling the controller recovers to.
+   */
+  adaptiveDt?: number;
   /** Shreds bodies that cross a heavy body's Roche limit. Defaults to false. */
   enableTidalDisruption?: boolean;
 }
@@ -52,6 +62,8 @@ export interface PhysicsStepResponse {
   disruptionEvents: TidalDisruptionEvent[];
   /** Wall-clock time this batch of steps took inside the worker, in ms. */
   stepMs: number;
+  /** Where the adaptive controller ended up; feed back as `adaptiveDt`. */
+  adaptiveDt: number;
   /** Total simulation time advanced by this batch (sums actual per-step dt, which varies under adaptive timestep). */
   elapsedDt: number;
 }

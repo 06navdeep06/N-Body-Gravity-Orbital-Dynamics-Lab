@@ -3,7 +3,7 @@
 /**
  * Real-time Poincaré section / phase-space plot, drawn on a plain 2D
  * canvas that polls the shared `poincareRecorder` every animation frame
- * (no React re-renders in the draw path). Draggable by its title bar.
+ * (no React re-renders in the draw path).
  *
  * Tabs:
  *  - "Poincaré": one dot per section crossing (r vs v_r). Regular orbits
@@ -11,23 +11,22 @@
  *  - "Phase": continuous (r, r-dot) trajectory per body.
  */
 
-import { Eraser, X } from "lucide-react";
+import { Eraser } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { poincareRecorder, type SectionMode } from "@/lib/physics/poincare";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { beginPlot } from "@/lib/utils/canvas";
+import { PlotCard, Segmented } from "./controls";
 
 const W = 320;
 const H = 240;
-const PAD = 30;
+const PAD = 36;
 
 type Tab = "poincare" | "phase";
 
 function drawDiagram(canvas: HTMLCanvasElement, tab: Tab): void {
-  const ctx = canvas.getContext("2d");
+  const ctx = beginPlot(canvas, W, H);
   if (!ctx) return;
-
-  ctx.fillStyle = "rgba(6,8,16,0.95)";
-  ctx.fillRect(0, 0, W, H);
 
   const entries = poincareRecorder.entries();
 
@@ -43,20 +42,20 @@ function drawDiagram(canvas: HTMLCanvasElement, tab: Tab): void {
     }
   }
 
-  ctx.strokeStyle = "rgba(120,130,150,0.4)";
+  ctx.strokeStyle = "rgba(255,255,255,0.14)";
   ctx.lineWidth = 1;
   ctx.strokeRect(PAD, 8, W - PAD - 8, H - PAD - 8);
 
-  ctx.fillStyle = "rgba(160,170,190,0.9)";
-  ctx.font = "9px monospace";
+  ctx.fillStyle = "#a8a29e";
+  ctx.font = "11px sans-serif";
   ctx.fillText("v_r", 4, 14);
   ctx.fillText("r", W - 12, H - 8);
 
   if (!Number.isFinite(rMin) || rMax - rMin < 1e-12) {
-    ctx.fillStyle = "rgba(140,150,170,0.7)";
-    ctx.font = "10px monospace";
+    ctx.fillStyle = "#a8a29e";
+    ctx.font = "11px sans-serif";
     ctx.fillText(
-      tab === "poincare" ? "waiting for section crossings…" : "waiting for trajectory…",
+      tab === "poincare" ? "Waiting for orbits to cross the section" : "Waiting for motion",
       PAD + 12,
       H / 2
     );
@@ -73,15 +72,15 @@ function drawDiagram(canvas: HTMLCanvasElement, tab: Tab): void {
 
   // v_r = 0 axis line.
   if (vMin < 0 && vMax > 0) {
-    ctx.strokeStyle = "rgba(120,130,150,0.25)";
+    ctx.strokeStyle = "rgba(255,255,255,0.12)";
     ctx.beginPath();
     ctx.moveTo(PAD, mapY(0));
     ctx.lineTo(W - 8, mapY(0));
     ctx.stroke();
   }
 
-  ctx.fillStyle = "rgba(160,170,190,0.9)";
-  ctx.font = "8px monospace";
+  ctx.fillStyle = "#a8a29e";
+  ctx.font = "11px sans-serif";
   ctx.fillText(rMin.toFixed(2), PAD, H - 12);
   ctx.fillText(rMax.toFixed(2), W - 44, H - 12);
   ctx.fillText(vMax.toFixed(2), 2, 24);
@@ -116,8 +115,6 @@ export function PhaseSpaceDiagram() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [tab, setTab] = useState<Tab>("poincare");
   const [mode, setMode] = useState<SectionMode>("x-axis");
-  const [offset, setOffset] = useState({ x: 0, y: 0 });
-  const dragRef = useRef<{ startX: number; startY: number; baseX: number; baseY: number } | null>(null);
 
   useEffect(() => {
     if (!show) return;
@@ -144,68 +141,48 @@ export function PhaseSpaceDiagram() {
 
   if (!show) return null;
 
-  const onDragStart = (e: React.PointerEvent) => {
-    dragRef.current = { startX: e.clientX, startY: e.clientY, baseX: offset.x, baseY: offset.y };
-    (e.target as HTMLElement).setPointerCapture(e.pointerId);
-  };
-  const onDragMove = (e: React.PointerEvent) => {
-    const d = dragRef.current;
-    if (!d) return;
-    setOffset({ x: d.baseX + e.clientX - d.startX, y: d.baseY + e.clientY - d.startY });
-  };
-  const onDragEnd = () => {
-    dragRef.current = null;
-  };
-
   return (
-    <div
-      className="pointer-events-auto absolute bottom-20 right-2 z-20 max-w-[calc(100vw-1rem)] rounded-lg sm:bottom-16 sm:right-4 border border-zinc-700 bg-zinc-950/95 shadow-xl"
-      style={{ transform: `translate(${offset.x}px, ${offset.y}px)` }}
+    <PlotCard
+      title="Phase space"
+      onClose={toggleShow}
+      actions={
+        <button
+          type="button"
+          onClick={() => poincareRecorder.clear()}
+          aria-label="Clear recorded points"
+          title="Clear recorded points"
+          className="flex size-9 items-center justify-center rounded-md text-zinc-400 hover:bg-hover hover:text-white lg:size-7"
+        >
+          <Eraser size={15} />
+        </button>
+      }
     >
-      <div
-        className="flex cursor-move items-center justify-between gap-2 border-b border-zinc-800 px-2 py-1.5"
-        onPointerDown={onDragStart}
-        onPointerMove={onDragMove}
-        onPointerUp={onDragEnd}
-      >
-        <div className="flex items-center gap-1">
-          {(["poincare", "phase"] as const).map((t) => (
-            <button
-              key={t}
-              onClick={() => setTab(t)}
-              className={`rounded px-2 py-0.5 text-[10px] font-medium ${
-                tab === t ? "bg-sky-600 text-white" : "text-zinc-400 hover:text-zinc-200"
-              }`}
-            >
-              {t === "poincare" ? "Poincaré" : "Phase"}
-            </button>
-          ))}
-          {tab === "poincare" && (
-            <select
-              value={mode}
-              onChange={(e) => setMode(e.target.value as SectionMode)}
-              className="ml-1 rounded border border-zinc-700 bg-zinc-900 px-1 py-0.5 text-[9px] text-zinc-300"
-              title="Section surface. +X axis crossing works for coplanar orbits; y=0 plane needs 3D orbits."
-            >
-              <option value="x-axis">+X axis section</option>
-              <option value="y-plane">y=0 plane section</option>
-            </select>
-          )}
+      <div className="flex items-center gap-2 px-3 pb-2">
+        <div className="flex-1">
+          <Segmented
+            label="Plot type"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { id: "poincare", label: "Poincaré" },
+              { id: "phase", label: "Phase" },
+            ]}
+          />
         </div>
-        <div className="flex items-center gap-1">
-          <button
-            onClick={() => poincareRecorder.clear()}
-            title="Clear recorded points"
-            className="text-zinc-500 hover:text-zinc-200"
+        {tab === "poincare" && (
+          <select
+            value={mode}
+            onChange={(e) => setMode(e.target.value as SectionMode)}
+            aria-label="Section surface"
+            title="+x works for flat systems; y = 0 needs tilted orbits."
+            className="h-10 rounded-md bg-zinc-900 px-1.5 text-xs text-zinc-200 lg:h-8"
           >
-            <Eraser size={12} />
-          </button>
-          <button onClick={toggleShow} className="text-zinc-500 hover:text-zinc-200">
-            <X size={12} />
-          </button>
-        </div>
+            <option value="x-axis">at +x axis</option>
+            <option value="y-plane">at y = 0</option>
+          </select>
+        )}
       </div>
-      <canvas ref={canvasRef} width={W} height={H} className="block" />
-    </div>
+      <canvas ref={canvasRef} width={W} height={H} className="block w-full" />
+    </PlotCard>
   );
 }

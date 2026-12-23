@@ -1,90 +1,89 @@
 "use client";
 
 /**
- * Renders the five Lagrange points for a two-body subsystem: only shown
- * when exactly two "sufficiently massive" bodies exist (mass > 1% of the
- * system total — filters out e.g. two planets among an asteroid belt).
- * L1-L3 (unstable) render yellow, L4/L5 (stable) render green.
+ * The five Lagrange points of one pair: the selected body and whatever it
+ * orbits, or else the two heaviest bodies.
  */
 
 import { Html } from "@react-three/drei";
 import { useFrame } from "@react-three/fiber";
-import { useMemo, useRef } from "react";
-import * as THREE from "three";
+import { useRef } from "react";
+import type * as THREE from "three";
 import { computeLagrangePoints } from "@/lib/physics/lagrange";
+import { dominantBody, inferPrimaryBody } from "@/lib/physics/orbital-elements";
 import type { CelestialBody, Vector3D } from "@/lib/physics/types";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { LineLayer, type Pen } from "./LineLayer";
 
-const MASS_FRACTION_THRESHOLD = 0.01;
 const LABELS = ["L1", "L2", "L3", "L4", "L5"] as const;
-const UNSTABLE_COLOR = "#facc15";
-const STABLE_COLOR = "#4ade80";
+/** L4 and L5 can hold a body; the three on the axis cannot. */
+const COLORS = ["#ffd166", "#ffd166", "#ffd166", "#7ee2a8", "#7ee2a8"] as const;
 
-function findMassiveBodies(bodies: CelestialBody[]): [CelestialBody, CelestialBody] | null {
-  const totalMass = bodies.reduce((sum, b) => sum + b.mass, 0);
-  if (totalMass <= 0) return null;
-
-  const massive = bodies.filter((b) => b.mass / totalMass > MASS_FRACTION_THRESHOLD);
-  if (massive.length !== 2) return null;
-
-  const [a, b] = massive as [CelestialBody, CelestialBody];
-  return a.mass >= b.mass ? [a, b] : [b, a];
+function findPair(): [CelestialBody, CelestialBody] | null {
+  const { system, selectedBodyId } = useSimulationStore.getState();
+  const { bodies } = system;
+  const primary = inferPrimaryBody(bodies);
+  if (!primary) return null;
+  const others = bodies.filter((b) => b.id !== primary.id);
+  const secondary =
+    others.find((b) => b.id === selectedBodyId) ??
+    others.reduce<CelestialBody | null>((max, b) => (!max || b.mass > max.mass ? b : max), null);
+  return secondary ? [dominantBody(secondary, bodies, primary), secondary] : null;
 }
 
-function Marker({ position, label, color }: { position: Vector3D; label: string; color: string }) {
-  const ref = useRef<THREE.Group>(null);
+function Markers() {
+  const points = useRef<Vector3D[]>([]);
+  const labels = useRef<(THREE.Group | null)[]>([]);
+
   useFrame(() => {
-    ref.current?.position.set(position.x, position.y, position.z);
+    const pair = findPair();
+    points.current = pair
+      ? computeLagrangePoints(...pair, useSimulationStore.getState().system.G)
+      : [];
+    labels.current.forEach((label, i) => {
+      const point = points.current[i];
+      if (!label) return;
+      label.visible = point !== undefined;
+      if (point) label.position.set(point.x, point.y, point.z);
+    });
   });
 
+  const draw = (pen: Pen, camera: THREE.Camera) => {
+    points.current.forEach((p, i) => {
+      const { x, y, z } = camera.position;
+      const arm = Math.hypot(p.x - x, p.y - y, p.z - z) * 0.008;
+      pen.color(COLORS[i]!, 1);
+      pen.segment(p.x - arm, p.y, p.z, p.x + arm, p.y, p.z);
+      pen.segment(p.x, p.y - arm, p.z, p.x, p.y + arm, p.z);
+      pen.segment(p.x, p.y, p.z - arm, p.x, p.y, p.z + arm);
+    });
+  };
+
   return (
-    <group ref={ref}>
-      <mesh>
-        <octahedronGeometry args={[0.6, 0]} />
-        <meshBasicMaterial color={color} wireframe />
-      </mesh>
-      <Html distanceFactor={40} style={{ pointerEvents: "none" }}>
-        <div
-          style={{
-            color,
-            fontSize: "12px",
-            fontFamily: "monospace",
-            fontWeight: 700,
-            textShadow: "0 0 4px rgba(0,0,0,0.9)",
-            transform: "translate(8px, -8px)",
+    <>
+      <LineLayer capacity={LABELS.length * 3} draw={draw} />
+      {LABELS.map((label, i) => (
+        <group
+          key={label}
+          ref={(group) => {
+            labels.current[i] = group;
           }}
         >
-          {label}
-        </div>
-      </Html>
-    </group>
+          <Html zIndexRange={[5, 0]} style={{ pointerEvents: "none" }}>
+            <span
+              className="block translate-x-2 -translate-y-5 text-xs font-medium [text-shadow:0_0_4px_#000]"
+              style={{ color: COLORS[i] }}
+            >
+              {label}
+            </span>
+          </Html>
+        </group>
+      ))}
+    </>
   );
 }
 
 export function LagrangeMarkers() {
-  const showLagrangePoints = useSimulationStore((s) => s.showLagrangePoints);
-  const bodies = useSimulationStore((s) => s.system.bodies);
-  const G = useSimulationStore((s) => s.system.G);
-
-  const pair = showLagrangePoints ? findMassiveBodies(bodies) : null;
-
-  const points = useMemo(() => {
-    if (!pair) return null;
-    return computeLagrangePoints(pair[0], pair[1], G);
-  }, [pair, G]);
-
-  if (!points) return null;
-
-  return (
-    <>
-      {points.map((p, i) => (
-        <Marker
-          key={LABELS[i]}
-          position={p}
-          label={LABELS[i]!}
-          color={i < 3 ? UNSTABLE_COLOR : STABLE_COLOR}
-        />
-      ))}
-    </>
-  );
+  const show = useSimulationStore((s) => s.showLagrangePoints);
+  return show ? <Markers /> : null;
 }

@@ -1,70 +1,60 @@
 "use client";
 
-/**
- * Draws a velocity-direction arrow per body, using a pool of
- * THREE.ArrowHelper instances (their line/cone geometries are shared
- * statics across all instances, so growing/shrinking the pool is cheap).
- * Opt-in visualization — capped at MAX_ARROWS since it isn't the
- * instanced/single-draw-call path large presets rely on for 60fps.
- */
+/** Velocity arrows, all on one scale: twice the speed is twice the length. */
 
-import { useFrame } from "@react-three/fiber";
 import { useRef } from "react";
-import * as THREE from "three";
+import { useSceneFrame } from "@/lib/render/use-scene-frame";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { LineLayer, type Pen } from "./LineLayer";
 
-const VELOCITY_SCALE = 1.5;
-const MAX_ARROWS = 200;
+const MAX_ARROWS = 400;
+/** Length of the fastest body's arrow, in scene radii. */
+const LONGEST = 0.32;
 
-export function VelocityArrows() {
-  const groupRef = useRef<THREE.Group>(null);
-  const arrowsRef = useRef<THREE.ArrowHelper[]>([]);
-  const showVelocityArrows = useSimulationStore((s) => s.showVelocityArrows);
-  const direction = new THREE.Vector3();
+function Arrows() {
+  const { radius } = useSceneFrame();
+  const reference = useRef(0);
 
-  useFrame(() => {
-    const group = groupRef.current;
-    if (!group) return;
-
-    if (!showVelocityArrows) {
-      group.visible = false;
-      return;
-    }
-    group.visible = true;
-
+  const draw = (pen: Pen) => {
     const { bodies } = useSimulationStore.getState().system;
-    const arrows = arrowsRef.current;
-    const count = Math.min(bodies.length, MAX_ARROWS);
+    const shown = bodies.slice(0, MAX_ARROWS);
+    const fastest = shown.reduce(
+      (max, { velocity: v }) => Math.max(max, Math.hypot(v.x, v.y, v.z)),
+      0
+    );
+    if (fastest <= 0) return;
+    // Falls slowly: otherwise every arrow would breathe with one eccentric orbit.
+    reference.current = Math.max(fastest, reference.current * 0.998);
+    const scale = (LONGEST * radius) / reference.current;
 
-    while (arrows.length < count) {
-      const arrow = new THREE.ArrowHelper();
-      group.add(arrow);
-      arrows.push(arrow);
-    }
-    while (arrows.length > count) {
-      const arrow = arrows.pop()!;
-      group.remove(arrow);
-    }
+    for (const { position: p, velocity: v, color } of shown) {
+      const speed = Math.hypot(v.x, v.y, v.z);
+      const length = speed * scale;
+      if (length < radius * 1e-3) continue;
+      const [dx, dy, dz] = [v.x / speed, v.y / speed, v.z / speed];
+      const [tx, ty, tz] = [p.x + dx * length, p.y + dy * length, p.z + dz * length];
+      pen.color(color, 1);
+      pen.segment(p.x, p.y, p.z, tx, ty, tz);
 
-    for (let i = 0; i < count; i++) {
-      const body = bodies[i]!;
-      const arrow = arrows[i]!;
-      direction.set(body.velocity.x, body.velocity.y, body.velocity.z);
-      const speed = direction.length();
-
-      arrow.position.set(body.position.x, body.position.y, body.position.z);
-      if (speed > 1e-6) {
-        arrow.visible = true;
-        direction.normalize();
-        arrow.setDirection(direction);
-        const length = Math.max(0.5, Math.min(15, speed * VELOCITY_SCALE));
-        arrow.setLength(length, Math.min(1, length * 0.25), Math.min(0.5, length * 0.12));
-        arrow.setColor(new THREE.Color(body.color));
-      } else {
-        arrow.visible = false;
+      // Barbs lie flat in the orbital plane; for a vertical arrow use x instead.
+      const flat = Math.hypot(dx, dz);
+      const [sx, sz] = flat > 1e-3 ? [-dz / flat, dx / flat] : [1, 0];
+      const barb = Math.min(length * 0.3, radius * 0.03);
+      for (const side of [-0.5, 0.5]) {
+        pen.segment(
+          tx, ty, tz,
+          tx - dx * barb + sx * barb * side,
+          ty - dy * barb,
+          tz - dz * barb + sz * barb * side
+        );
       }
     }
-  });
+  };
 
-  return <group ref={groupRef} />;
+  return <LineLayer capacity={MAX_ARROWS * 3} draw={draw} />;
+}
+
+export function VelocityArrows() {
+  const show = useSimulationStore((s) => s.showVelocityArrows);
+  return show ? <Arrows /> : null;
 }

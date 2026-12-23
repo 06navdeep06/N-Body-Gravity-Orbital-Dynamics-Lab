@@ -1,57 +1,41 @@
 "use client";
 
-/**
- * Full-screen loading veil with a CSS "spinning galaxy" while the client
- * bundle hydrates and the first frame renders, then fades itself out.
- */
+/** Covers the scene until its first frames are drawn and shaders compiled. */
 
 import { useEffect, useState } from "react";
+import { useLocale } from "@/lib/i18n/use-locale";
+import { useUiStore } from "@/lib/stores/ui-store";
+import { Logo } from "./Logo";
+
+/** Reveal anyway after this long: without WebGL the first frame never comes. */
+const GIVE_UP_MS = 12_000;
 
 export function LoadingOverlay() {
-  const [phase, setPhase] = useState<"visible" | "fading" | "gone">("visible");
+  const { t } = useLocale();
+  const ready = useUiStore((s) => s.sceneReady);
+  const [gone, setGone] = useState(false);
 
   useEffect(() => {
-    // Mounted = hydrated; hold briefly so the fade isn't a flash.
-    const fadeTimer = setTimeout(() => setPhase("fading"), 400);
-    const goneTimer = setTimeout(() => setPhase("gone"), 1100);
-    return () => {
-      clearTimeout(fadeTimer);
-      clearTimeout(goneTimer);
-    };
-  }, []);
+    const timer = setTimeout(() => setGone(true), ready ? 700 : GIVE_UP_MS);
+    return () => clearTimeout(timer);
+  }, [ready]);
 
-  if (phase === "gone") return null;
-
+  if (gone) return null;
   return (
     <div
-      className={`absolute inset-0 z-50 flex flex-col items-center justify-center bg-[#03040a] transition-opacity duration-700 ${
-        phase === "fading" ? "pointer-events-none opacity-0" : "opacity-100"
+      role="status"
+      className={`fixed inset-0 z-50 flex flex-col items-center justify-center gap-5 bg-[#020306] transition-opacity duration-500 ${
+        ready ? "pointer-events-none opacity-0" : ""
       }`}
     >
-      <div className="relative h-24 w-24 animate-[spin_3s_linear_infinite]">
-        {[0, 60, 120, 180, 240, 300].map((deg, i) => (
-          <span
-            key={deg}
-            className="absolute left-1/2 top-1/2 h-1.5 w-1.5 rounded-full"
-            style={{
-              backgroundColor: i % 2 ? "#7dd3fc" : "#c4b5fd",
-              transform: `rotate(${deg}deg) translateX(${18 + i * 4}px)`,
-              opacity: 0.9 - i * 0.1,
-            }}
-          />
-        ))}
-        <img
-          src="/textures/logo.png"
-          alt="Orbital Dynamics Logo"
-          className="absolute left-1/2 top-1/2 h-8 w-8 -translate-x-1/2 -translate-y-1/2 object-contain drop-shadow-[0_0_12px_rgba(56,189,248,0.6)]"
-        />
+      {/* Transform-only, so it keeps turning while the main thread compiles. */}
+      <div className="relative size-24">
+        <Logo className="absolute inset-0 m-auto size-9 text-white" />
+        <div className="absolute inset-0 animate-[spin_2.4s_linear_infinite] rounded-full border border-white/15">
+          <span className="absolute left-1/2 top-0 size-2 -translate-x-1/2 -translate-y-1/2 rounded-full bg-sky-500" />
+        </div>
       </div>
-      <div className="mt-6 flex items-center gap-2">
-        <img src="/textures/logo.png" alt="Logo" className="h-4 w-4 object-contain opacity-70" />
-        <p className="font-mono text-xs tracking-widest text-zinc-500">
-          INITIALIZING ORBITAL DYNAMICS LAB
-        </p>
-      </div>
+      <p className="text-[13px] text-zinc-300">{t("app.title")}</p>
     </div>
   );
 }

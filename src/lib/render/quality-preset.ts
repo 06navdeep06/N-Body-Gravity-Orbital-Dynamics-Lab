@@ -44,8 +44,8 @@ export interface RenderFeatures {
   atmosphere: boolean;
   /** Alpha-mapped, shadow-casting planetary rings. */
   rings: boolean;
-  /** Raymarched blackbody accretion disk (vs. the flat Doppler-beamed one). */
-  volumetricDisk: boolean;
+  /** Steps per light path around black holes; 0 draws a flat disk instead. */
+  holeTraceSteps: number;
   /** Instanced 3D rock debris (vs. plain instanced spheres). */
   instancedDebris: boolean;
   /** Shadow maps on the primary star light. */
@@ -55,19 +55,13 @@ export interface RenderFeatures {
   /** Whether an EffectComposer is mounted at all. */
   postProcessing: boolean;
   bloom: boolean;
-  depthOfField: boolean;
-  /**
-   * Star coronas and lens flares in `<StarEffects />`. Not a post-pass —
-   * see the note in CinematicPipeline on why `<LensFlare />` is unusable
-   * here.
-   */
-  lensFlare: boolean;
-  godRays: boolean;
-  /** Equirectangular HDRI / procedural starfield background. */
+  /** Shader-drawn sky (vs. a point-sprite starfield). */
   environmentMap: boolean;
 
   /** Ceiling on how many bodies get the full photorealistic treatment. */
   featuredBodyBudget: number;
+  /** Upper bound on device pixel ratio; every shader cost scales with its square. */
+  maxPixelRatio: number;
   /** Ceiling on instanced debris rocks. */
   debrisBudget: number;
   /** Sphere tessellation for featured bodies (higher than the instanced tier). */
@@ -82,18 +76,16 @@ const LOW: RenderFeatures = {
   cloudLayers: false,
   atmosphere: false,
   rings: false,
-  volumetricDisk: false,
+  holeTraceSteps: 0,
   instancedDebris: false,
   dynamicShadows: false,
   shadowMapSize: 512,
   postProcessing: false,
   bloom: false,
-  depthOfField: false,
-  lensFlare: false,
-  godRays: false,
   environmentMap: false,
   featuredBodyBudget: 0,
   debrisBudget: 0,
+  maxPixelRatio: 1,
   featuredSegments: 24,
 };
 
@@ -104,13 +96,14 @@ const MEDIUM: RenderFeatures = {
   pbrMaterials: true,
   cloudLayers: true,
   rings: true,
+  holeTraceSteps: 80,
   instancedDebris: true,
   postProcessing: true,
   bloom: true,
-  lensFlare: true,
   environmentMap: true,
   featuredBodyBudget: 8,
   debrisBudget: 600,
+  maxPixelRatio: 1.5,
   featuredSegments: 48,
 };
 
@@ -119,13 +112,12 @@ const CINEMATIC: RenderFeatures = {
   preset: "cinematic",
   requested: "cinematic",
   atmosphere: true,
-  volumetricDisk: true,
+  holeTraceSteps: 150,
   dynamicShadows: true,
   shadowMapSize: 2048,
-  depthOfField: true,
-  godRays: true,
   featuredBodyBudget: 14,
   debrisBudget: 1500,
+  maxPixelRatio: 1.75,
   featuredSegments: 64,
 };
 
@@ -169,6 +161,9 @@ export const useQualityStore = create<QualityPresetState>((set) => ({
 
   setPreset: (preset) => {
     set({ requested: preset });
+    // An explicit choice gets a fresh chance; the scaler steps back in if the
+    // frame rate still can't hold.
+    profiler.forceQuality("high");
     if (typeof localStorage !== "undefined") {
       try {
         localStorage.setItem(STORAGE_KEY, preset);

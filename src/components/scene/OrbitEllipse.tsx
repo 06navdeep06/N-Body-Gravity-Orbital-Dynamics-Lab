@@ -1,117 +1,76 @@
 "use client";
 
 /**
- * Renders each body's predicted Keplerian trajectory: a dashed ellipse for
- * bound orbits (e < 1), or diverging dashed asymptote rays for unbound
- * ones (e >= 1). Toggled by the "Show Predicted Orbits" control.
+ * Each body's predicted Keplerian path about whatever holds it: a dashed
+ * ellipse when bound, the hyperbola it is following when not.
  */
 
-import { Line } from "@react-three/drei";
-import { useMemo } from "react";
-import type { CelestialBody, Vector3D } from "@/lib/physics/types";
-import { computeOrbitalElements, inferPrimaryBody } from "@/lib/physics/orbital-elements";
+import {
+  computeOrbitalElements,
+  dominantBody,
+  inferPrimaryBody,
+} from "@/lib/physics/orbital-elements";
+import { useSceneFrame } from "@/lib/render/use-scene-frame";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { LineLayer, type Pen } from "./LineLayer";
 
-const ELLIPSE_SEGMENTS = 128;
-const ASYMPTOTE_LENGTH = 60;
+const MAX_PATHS = 150;
+const SEGMENTS = 128;
 
-/** Perifocal (p, q) -> inertial (x, y, z), using the standard 3-1-3 rotation. */
-function perifocalToInertial(
-  p: number,
-  q: number,
-  inclination: number,
-  raan: number,
-  argPeriapsis: number
-): Vector3D {
-  const cosO = Math.cos(raan);
-  const sinO = Math.sin(raan);
-  const cosW = Math.cos(argPeriapsis);
-  const sinW = Math.sin(argPeriapsis);
-  const cosI = Math.cos(inclination);
-  const sinI = Math.sin(inclination);
+function Paths() {
+  const { radius: sceneRadius } = useSceneFrame();
 
-  const x = (cosO * cosW - sinO * sinW * cosI) * p + (-cosO * sinW - sinO * cosW * cosI) * q;
-  const y = (sinO * cosW + cosO * sinW * cosI) * p + (-sinO * sinW + cosO * cosW * cosI) * q;
-  const z = sinW * sinI * p + cosW * sinI * q;
+  const draw = (pen: Pen) => {
+    const { system, primaryBodyId } = useSimulationStore.getState();
+    const { bodies, G } = system;
+    const primary = bodies.find((b) => b.id === primaryBodyId) ?? inferPrimaryBody(bodies);
+    if (!primary) return;
 
-  return { x, y, z };
-}
+    let paths = 0;
+    for (const body of bodies) {
+      if (body.id === primary.id || body.isFixed) continue;
+      if (++paths > MAX_PATHS) break;
+      const holder = primaryBodyId ? primary : dominantBody(body, bodies, primary);
+      const elements = computeOrbitalElements(body, holder, G);
+      if (!elements) continue;
 
-function EllipsePath({ body, primary }: { body: CelestialBody; primary: CelestialBody }) {
-  const G = useSimulationStore((s) => s.system.G);
+      const { semiMajorAxis: a, eccentricity: e, inclination, raan, argPeriapsis: w } = elements;
+      // Perifocal axes in world space, by the standard 3-1-3 rotation.
+      const [cO, sO, cW, sW] = [Math.cos(raan), Math.sin(raan), Math.cos(w), Math.sin(w)];
+      const [cI, sI] = [Math.cos(inclination), Math.sin(inclination)];
+      const px = cO * cW - sO * sW * cI;
+      const py = sO * cW + cO * sW * cI;
+      const pz = sW * sI;
+      const qx = -cO * sW - sO * cW * cI;
+      const qy = -sO * sW + cO * cW * cI;
+      const qz = cW * sI;
 
-  const points = useMemo(() => {
-    const elements = computeOrbitalElements(body, primary, G);
-    if (!elements) return null;
-
-    const { semiMajorAxis: a, eccentricity: e, inclination, raan, argPeriapsis } = elements;
-    const pts: [number, number, number][] = [];
-
-    if (e < 1) {
-      for (let i = 0; i <= ELLIPSE_SEGMENTS; i++) {
-        const theta = (i / ELLIPSE_SEGMENTS) * Math.PI * 2;
-        const r = (a * (1 - e * e)) / (1 + e * Math.cos(theta));
+      const semiLatus = a * (1 - e * e);
+      const c = holder.position;
+      const at = (theta: number) => {
+        const r = semiLatus / (1 + e * Math.cos(theta));
         const p = r * Math.cos(theta);
         const q = r * Math.sin(theta);
-        const world = perifocalToInertial(p, q, inclination, raan, argPeriapsis);
-        pts.push([primary.position.x + world.x, primary.position.y + world.y, primary.position.z + world.z]);
+        return [c.x + px * p + qx * q, c.y + py * p + qy * q, c.z + pz * p + qz * q] as const;
+      };
+
+      pen.color(body.color, 0.55);
+      // An unbound path runs off to infinity; stop it well outside the scene.
+      const far = sceneRadius * 6;
+      const limit = e < 1 ? Math.PI : Math.acos(Math.min(1, Math.max(-1, (semiLatus / far - 1) / e)));
+      for (let i = 0; i < SEGMENTS; i += 2) {
+        pen.segment(
+          ...at(-limit + (2 * limit * i) / SEGMENTS),
+          ...at(-limit + (2 * limit * (i + 1)) / SEGMENTS)
+        );
       }
-      return { pts, dashed: true, hyperbolic: false };
     }
+  };
 
-    // Unbound: draw two diverging asymptote rays from the true-anomaly
-    // limit where r -> infinity (cos(theta_inf) = -1/e).
-    const thetaInf = Math.acos(-1 / e);
-    const rayA: [number, number, number][] = [];
-    const rayB: [number, number, number][] = [];
-    for (let i = 0; i <= 40; i++) {
-      const t = (i / 40) * thetaInf * 0.98; // stop just short of the true asymptote angle
-      const r = Math.min(ASYMPTOTE_LENGTH, (a * (1 - e * e)) / (1 + e * Math.cos(t)));
-      const pA = r * Math.cos(t);
-      const qA = r * Math.sin(t);
-      const wA = perifocalToInertial(pA, qA, inclination, raan, argPeriapsis);
-      rayA.push([primary.position.x + wA.x, primary.position.y + wA.y, primary.position.z + wA.z]);
-
-      const pB = r * Math.cos(-t);
-      const qB = r * Math.sin(-t);
-      const wB = perifocalToInertial(pB, qB, inclination, raan, argPeriapsis);
-      rayB.push([primary.position.x + wB.x, primary.position.y + wB.y, primary.position.z + wB.z]);
-    }
-    return { pts: [...rayA.reverse(), ...rayB], dashed: true, hyperbolic: true };
-  }, [body, primary, G]);
-
-  if (!points) return null;
-
-  return (
-    <Line
-      points={points.pts}
-      color={body.color}
-      transparent
-      opacity={0.3}
-      dashed
-      dashSize={points.hyperbolic ? 1.5 : 1}
-      gapSize={points.hyperbolic ? 0.8 : 0.6}
-    />
-  );
+  return <LineLayer capacity={(MAX_PATHS * SEGMENTS) / 2} draw={draw} />;
 }
 
 export function OrbitEllipse() {
-  const showOrbitEllipses = useSimulationStore((s) => s.showOrbitEllipses);
-  const bodies = useSimulationStore((s) => s.system.bodies);
-  const primaryBodyId = useSimulationStore((s) => s.primaryBodyId);
-
-  if (!showOrbitEllipses) return null;
-
-  const primary = (primaryBodyId && bodies.find((b) => b.id === primaryBodyId)) || inferPrimaryBody(bodies);
-  if (!primary) return null;
-
-  return (
-    <>
-      {bodies
-        .filter((b) => b.id !== primary.id && !b.isFixed)
-        .map((body) => (
-          <EllipsePath key={body.id} body={body} primary={primary} />
-        ))}
-    </>
-  );
+  const show = useSimulationStore((s) => s.showOrbitEllipses);
+  return show ? <Paths /> : null;
 }

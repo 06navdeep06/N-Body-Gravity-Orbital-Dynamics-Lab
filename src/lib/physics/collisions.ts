@@ -50,6 +50,8 @@ function mergeBodies(a: CelestialBody, b: CelestialBody): CelestialBody {
     // that cascade runs away — observed at 14,000+ bodies from a system
     // that started with ~200.
     isFragment: a.isFragment || b.isFragment || undefined,
+    // Rendering follows the body whose name and colour survived.
+    isLuminous: dominant.isLuminous,
   };
 }
 

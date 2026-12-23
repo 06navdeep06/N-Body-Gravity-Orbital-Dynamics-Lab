@@ -29,7 +29,7 @@
  * the primary action is reachable without scrolling the detail pane.
  */
 
-import { ChevronRight, Orbit, Rocket, Search, X } from "lucide-react";
+import { ChevronRight, Orbit, Search, X } from "lucide-react";
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -52,9 +52,13 @@ import {
   suggestedOrbitRadius,
 } from "@/lib/data/preset-spawn";
 import type { CelestialBody } from "@/lib/physics/types";
+import { add, sub } from "@/lib/physics/vector";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { useUiStore } from "@/lib/stores/ui-store";
+import { useSampled } from "@/lib/utils/use-sampled";
 
 const DEFAULT_COLOR = "#22d3ee";
+const ORIGIN = { x: 0, y: 0, z: 0 };
 
 /** Beyond this many bodies the host dropdown lists only the heaviest. */
 const MAX_HOST_OPTIONS = 100;
@@ -101,13 +105,18 @@ function Stat({ label, value, accent }: { label: string; value: string; accent?:
 }
 
 export function BodyLauncher() {
+  const open = useUiStore((s) => s.launcherOpen);
+  return open ? <BodyLauncherPanel /> : null;
+}
+
+function BodyLauncherPanel() {
+  const setOpen = useUiStore((s) => s.setLauncherOpen);
   const addBody = useSimulationStore((s) => s.addBody);
-  const bodies = useSimulationStore((s) => s.system.bodies);
+  const bodies = useSampled((s) => s.system.bodies, 4);
   const G = useSimulationStore((s) => s.system.G);
   const timeUnit = useSimulationStore((s) => s.timeUnit);
   const storePrimaryId = useSimulationStore((s) => s.primaryBodyId);
 
-  const [open, setOpen] = useState(false);
   const [category, setCategory] = useState<PresetCategory>("planets");
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(ASTRONOMICAL_PRESETS[0]?.id ?? null);
@@ -265,17 +274,20 @@ export function BodyLauncher() {
 
   const launchPreset = () => {
     if (!selected) return;
-    const position = orbit ? orbit.position : { x: orbitRadius, y: 0, z: 0 };
-    const velocity = orbit ? orbit.velocity : { x: 0, y: 0, z: 0 };
-    addBody(
-      buildSpawnedBody({
-        preset: selected,
-        scale,
-        position,
-        velocity,
-        ...(fixedOverride === null ? {} : { isFixed: fixedOverride }),
-      })
-    );
+    // The orbit was worked out for where the host was a moment ago; carry it
+    // over to where the host is now.
+    const now = useSimulationStore.getState().system.bodies.find((b) => b.id === host?.id);
+    const moved = now && host ? sub(now.position, host.position) : ORIGIN;
+    const sped = now && host ? sub(now.velocity, host.velocity) : ORIGIN;
+    const body = buildSpawnedBody({
+      preset: selected,
+      scale,
+      position: add(orbit ? orbit.position : { x: orbitRadius, y: 0, z: 0 }, moved),
+      velocity: add(orbit ? orbit.velocity : ORIGIN, sped),
+      ...(fixedOverride === null ? {} : { isFixed: fixedOverride }),
+    });
+    addBody(body);
+    useSimulationStore.getState().selectBody(body.id);
     setOpen(false);
   };
 
@@ -295,29 +307,8 @@ export function BodyLauncher() {
 
   const launch = () => (isCustom ? launchCustom() : launchPreset());
 
-  if (!open) {
-    return (
-      <button
-        onClick={() => setOpen(true)}
-        title="Add a body to the simulation"
-        className="pointer-events-auto flex min-h-11 min-w-11 items-center justify-center gap-2 rounded-md bg-zinc-900/90 px-3 text-xs font-medium text-zinc-100 shadow-lg ring-1 ring-zinc-700 hover:bg-zinc-800 active:bg-zinc-700 max-sm:px-0"
-      >
-        <Rocket size={16} />
-        <span className="max-sm:sr-only">Add Body</span>
-      </button>
-    );
-  }
-
-  // Portalled to <body> deliberately. The trigger lives inside the top-chrome
-  // row, which sets `z-20` on a positioned element and therefore opens a
-  // stacking context — inside it, the panel's `z-50` is only "50 among the
-  // chrome", and every z-40 overlay in the scene (onboarding tour, procedural
-  // panel, analytics) paints straight over it. The portal takes the panel out
-  // to the root stacking context where its z-index means what it says.
-  //
-  // Safe against hydration mismatch without a mounted flag: `open` starts
-  // false and only a client interaction can flip it, so the server and the
-  // first client render both produce the button alone.
+  // Portalled to <body> so its z-index competes with the other dialogs, not
+  // just with whatever stacking context it happens to be mounted in.
   return createPortal(
     <>
       <button
@@ -335,12 +326,11 @@ export function BodyLauncher() {
         }}
         className="pointer-events-auto fixed inset-0 z-50 flex flex-col overflow-hidden bg-zinc-950 text-xs text-zinc-100 shadow-2xl
           pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]
-          lg:inset-auto lg:left-[19rem] lg:top-16 lg:h-[min(80vh,42rem)] lg:w-[44rem] lg:rounded-lg lg:border lg:border-zinc-700 lg:pt-0 lg:pb-0"
+          lg:inset-auto lg:left-1/2 lg:top-16 lg:h-[min(80vh,42rem)] lg:w-[46rem] lg:-translate-x-1/2 lg:rounded-xl lg:border lg:border-zinc-700 lg:pt-0 lg:pb-0"
       >
         {/* --- Header + search ------------------------------------------- */}
         <div className="flex shrink-0 items-center gap-2 border-b border-zinc-800 p-3">
-          <Rocket size={14} className="shrink-0 text-sky-400" />
-          <h2 className="shrink-0 font-semibold">Add Body</h2>
+          <h2 className="shrink-0 pl-1 text-base font-semibold text-white">Add body</h2>
           <div className="relative ml-auto min-w-0 flex-1 sm:flex-initial">
             <Search size={12} className="absolute left-2 top-1/2 -translate-y-1/2 text-zinc-500" />
             <input
@@ -380,7 +370,7 @@ export function BodyLauncher() {
                 setCategory(cat.id);
                 setMobileView("list");
               }}
-              className={`min-h-9 shrink-0 whitespace-nowrap rounded-full px-3 text-[11px] ${
+              className={`min-h-9 shrink-0 whitespace-nowrap rounded-full px-3 text-xs ${
                 !query.trim() && cat.id === category
                   ? "bg-sky-600 text-white"
                   : "bg-zinc-800/70 text-zinc-400"
@@ -409,14 +399,14 @@ export function BodyLauncher() {
                     setQuery("");
                     setCategory(cat.id);
                   }}
-                  className={`flex items-center justify-between rounded px-2 py-1.5 text-left text-[11px] ${
+                  className={`flex items-center justify-between rounded px-2 py-1.5 text-left text-xs ${
                     active
                       ? "bg-sky-600/20 text-sky-200 ring-1 ring-sky-700"
                       : "text-zinc-400 hover:bg-zinc-800/70"
                   }`}
                 >
                   <span>{cat.label}</span>
-                  {count > 0 && <span className="font-mono text-[10px] text-zinc-600">{count}</span>}
+                  {count > 0 && <span className="text-xs text-zinc-500">{count}</span>}
                 </button>
               );
             })}
@@ -431,7 +421,7 @@ export function BodyLauncher() {
               }}
               className="flex min-h-0 min-w-0 flex-1 flex-col gap-2 overflow-y-auto p-3"
             >
-              <p className="text-[11px] text-zinc-500">
+              <p className="text-xs text-zinc-500">
                 Values are in the loaded scene&apos;s own units (G = {num(G)}). Nothing is scaled or
                 derived.
               </p>
@@ -474,7 +464,7 @@ export function BodyLauncher() {
               </label>
               <div className="grid grid-cols-3 gap-1">
                 {(["x", "y", "z"] as const).map((axis) => (
-                  <label key={axis} className="flex flex-col gap-0.5 text-[10px] text-zinc-500">
+                  <label key={axis} className="flex flex-col gap-0.5 text-xs text-zinc-500">
                     pos.{axis}
                     <input
                       type="number"
@@ -489,7 +479,7 @@ export function BodyLauncher() {
               </div>
               <div className="grid grid-cols-3 gap-1">
                 {(["x", "y", "z"] as const).map((axis) => (
-                  <label key={axis} className="flex flex-col gap-0.5 text-[10px] text-zinc-500">
+                  <label key={axis} className="flex flex-col gap-0.5 text-xs text-zinc-500">
                     vel.{axis}
                     <input
                       type="number"
@@ -520,14 +510,14 @@ export function BodyLauncher() {
                   mobileView === "detail" ? "max-lg:hidden" : ""
                 }`}
               >
-                <div className="shrink-0 border-b border-zinc-800 px-2 py-1.5 text-[10px] text-zinc-500">
+                <div className="shrink-0 border-b border-zinc-800 px-2 py-1.5 text-xs text-zinc-500">
                   {query.trim()
                     ? `${listed.length} match${listed.length === 1 ? "" : "es"}`
                     : PRESET_CATEGORIES.find((c) => c.id === category)?.blurb}
                 </div>
                 <ul className="min-h-0 flex-1 overflow-y-auto p-1">
                   {listed.length === 0 && (
-                    <li className="px-2 py-3 text-center text-[11px] text-zinc-600">No matches.</li>
+                    <li className="px-2 py-3 text-center text-xs text-zinc-500">No matches.</li>
                   )}
                   {listed.map((preset) => (
                     <li key={preset.id}>
@@ -559,13 +549,13 @@ export function BodyLauncher() {
                 }`}
               >
                 {!selected ? (
-                  <p className="m-auto text-zinc-600">Select an object.</p>
+                  <p className="m-auto text-zinc-500">Select an object.</p>
                 ) : (
                   <>
                     <button
                       type="button"
                       onClick={() => setMobileView("list")}
-                      className="mb-2 -ml-1 flex min-h-9 w-fit items-center gap-1 rounded px-1 text-[11px] text-sky-400 lg:hidden"
+                      className="mb-2 -ml-1 flex min-h-9 w-fit items-center gap-1 rounded px-1 text-xs text-sky-400 lg:hidden"
                     >
                       <ChevronRight size={14} className="rotate-180" />
                       All objects
@@ -575,16 +565,16 @@ export function BodyLauncher() {
                       <CategoryDot preset={selected} />
                       <h3 className="truncate font-semibold text-zinc-100">{selected.name}</h3>
                       {selected.emissive && (
-                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[9px] uppercase tracking-wide text-amber-300">
+                        <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-xs text-amber-300">
                           emissive
                         </span>
                       )}
                     </div>
-                    <p className="mt-1 text-[11px] leading-relaxed text-zinc-400">
+                    <p className="mt-1 text-xs leading-relaxed text-zinc-400">
                       {selected.description}
                     </p>
 
-                    <dl className="mt-2 grid gap-x-4 gap-y-1 border-y border-zinc-800 py-2 font-mono text-[10px] sm:grid-cols-2">
+                    <dl className="mt-2 grid gap-x-4 gap-y-1 border-y border-zinc-800 py-2 text-xs sm:grid-cols-2">
                       <Stat label="Real mass" value={selected.realMassKg} />
                       <Stat label="Relative" value={formatRelativeMass(selected.simMass)} />
                       <Stat label="Real radius" value={formatRadius(selected.simRadius)} />
@@ -593,7 +583,7 @@ export function BodyLauncher() {
 
                     {/* Orbit builder */}
                     <div className="mt-2 space-y-1.5">
-                      <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-300">
+                      <div className="flex items-center gap-1.5 text-xs font-medium text-zinc-300">
                         <Orbit size={12} className="text-sky-400" />
                         Orbit
                       </div>
@@ -623,11 +613,11 @@ export function BodyLauncher() {
                           }
                           placeholder={num(orbitRadius)}
                           inputMode="decimal"
-                          className={`${INPUT} w-48 max-w-[60%] text-right font-mono`}
+                          className={`${INPUT} w-48 max-w-[60%] text-right`}
                         />
                       </label>
                       {trueOrbitRadius !== null && (
-                        <p className="text-[10px] leading-relaxed text-zinc-600">
+                        <p className="text-xs leading-relaxed text-zinc-500">
                           Kept inside this scene, which spans {num(extent)}. The true distance is{" "}
                           <button
                             type="button"
@@ -637,7 +627,7 @@ export function BodyLauncher() {
                                 text: String(trueOrbitRadius),
                               })
                             }
-                            className="font-mono text-sky-400 underline decoration-dotted"
+                            className="text-sky-400 underline decoration-dotted"
                           >
                             {num(trueOrbitRadius)}
                           </button>
@@ -648,7 +638,7 @@ export function BodyLauncher() {
                       <label className="flex items-center justify-between gap-2 text-zinc-500">
                         <span>
                           Eccentricity{" "}
-                          <span className="font-mono text-zinc-300">{eccentricity.toFixed(2)}</span>
+                          <span className="text-zinc-300">{eccentricity.toFixed(2)}</span>
                         </span>
                         <input
                           type="range"
@@ -662,7 +652,7 @@ export function BodyLauncher() {
                       </label>
                       <label className="flex items-center justify-between gap-2 text-zinc-500">
                         <span>
-                          Inclination <span className="font-mono text-zinc-300">{inclination}°</span>
+                          Inclination <span className="text-zinc-300">{inclination}°</span>
                         </span>
                         <input
                           type="range"
@@ -676,7 +666,7 @@ export function BodyLauncher() {
                       </label>
                       <label className="flex items-center justify-between gap-2 text-zinc-500">
                         <span>
-                          Phase <span className="font-mono text-zinc-300">{phase}°</span>
+                          Phase <span className="text-zinc-300">{phase}°</span>
                         </span>
                         <input
                           type="range"
@@ -719,7 +709,7 @@ export function BodyLauncher() {
                         </label>
                       </div>
 
-                      <p className="text-[10px] leading-relaxed text-zinc-600">
+                      <p className="text-xs leading-relaxed text-zinc-500">
                         {scaleToScene && scale.referenceName
                           ? `Catalogue values (M☉ / AU) rescaled against ${scale.referenceName}: ×${num(scale.massScale)} mass, ×${num(scale.lengthScale)} length.`
                           : "Catalogue values used raw, in M☉ / AU."}
@@ -728,7 +718,7 @@ export function BodyLauncher() {
 
                     {/* Derived orbit readout */}
                     {orbit && (
-                      <dl className="mt-2 grid gap-x-4 gap-y-1 rounded border border-zinc-800 bg-zinc-900/50 p-2 font-mono text-[10px] sm:grid-cols-2">
+                      <dl className="mt-2 grid gap-x-4 gap-y-1 rounded border border-zinc-800 bg-zinc-900/50 p-2 text-xs sm:grid-cols-2">
                         <Stat label="Speed" value={num(orbit.speed)} accent />
                         <Stat label="v circular" value={num(orbit.circularSpeed)} />
                         <Stat label="v escape" value={num(orbit.escapeSpeed)} />
@@ -741,7 +731,7 @@ export function BodyLauncher() {
                     {warnings.map((warning) => (
                       <p
                         key={warning}
-                        className="mt-1.5 rounded bg-amber-500/10 px-2 py-1 text-[10px] text-amber-300"
+                        className="mt-1.5 rounded bg-amber-500/10 px-2 py-1 text-xs text-amber-300"
                       >
                         {warning}
                       </p>
@@ -759,14 +749,13 @@ export function BodyLauncher() {
             mobileView === "list" && !isCustom ? "max-lg:hidden" : ""
           }`}
         >
-          {summary && <p className="text-[11px] leading-relaxed text-zinc-400">{summary}</p>}
+          {summary && <p className="text-xs leading-relaxed text-zinc-400">{summary}</p>}
           <button
             type="button"
             onClick={launch}
             disabled={!isCustom && !selected}
-            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-md bg-sky-600 font-medium hover:bg-sky-500 active:bg-sky-700 disabled:cursor-not-allowed disabled:opacity-50"
+            className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-zinc-100 font-medium text-zinc-950 hover:bg-white disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <Rocket size={16} />
             {isCustom ? "Launch" : `Launch ${selected?.name ?? ""}`}
           </button>
         </div>

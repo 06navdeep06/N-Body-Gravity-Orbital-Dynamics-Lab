@@ -9,35 +9,34 @@
  * than re-rendering React on every sample.
  */
 
-import { X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { gwAnalyser } from "@/lib/physics/gravitational-waves";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
+import { beginPlot } from "@/lib/utils/canvas";
+import { formatQuantity } from "@/lib/utils/format";
+import { PlotCard } from "./controls";
 
 const W = 320;
 const H = 150;
-const PAD_L = 34;
+const PAD_L = 52;
 const PAD_B = 16;
 
 function draw(canvas: HTMLCanvasElement): void {
-  const ctx = canvas.getContext("2d");
+  const ctx = beginPlot(canvas, W, H);
   if (!ctx) return;
-
-  ctx.fillStyle = "rgba(6,8,16,0.95)";
-  ctx.fillRect(0, 0, W, H);
 
   const samples = gwAnalyser.samples;
   const plotW = W - PAD_L - 8;
   const plotH = H - PAD_B - 10;
 
-  ctx.strokeStyle = "rgba(120,130,150,0.4)";
+  ctx.strokeStyle = "rgba(255,255,255,0.14)";
   ctx.lineWidth = 1;
   ctx.strokeRect(PAD_L, 8, plotW, plotH);
 
   if (samples.length < 2) {
-    ctx.fillStyle = "rgba(140,150,170,0.7)";
-    ctx.font = "10px monospace";
-    ctx.fillText("waiting for a binary source…", PAD_L + 10, H / 2);
+    ctx.fillStyle = "#a8a29e";
+    ctx.font = "11px sans-serif";
+    ctx.fillText("Needs two bodies in close orbit", PAD_L + 10, H / 2);
     return;
   }
 
@@ -51,7 +50,7 @@ function draw(canvas: HTMLCanvasElement): void {
   const toY = (h: number) => 8 + plotH / 2 - (h / maxAbs) * (plotH / 2) * 0.92;
 
   // Zero line.
-  ctx.strokeStyle = "rgba(120,130,150,0.25)";
+  ctx.strokeStyle = "rgba(255,255,255,0.12)";
   ctx.beginPath();
   ctx.moveTo(PAD_L, toY(0));
   ctx.lineTo(W - 8, toY(0));
@@ -70,15 +69,15 @@ function draw(canvas: HTMLCanvasElement): void {
     ctx.stroke();
   }
 
-  ctx.font = "8px monospace";
-  ctx.fillStyle = "rgba(170,180,200,0.9)";
-  ctx.fillText(`+${maxAbs.toExponential(1)}`, 2, 14);
-  ctx.fillText(`-${maxAbs.toExponential(1)}`, 2, H - PAD_B);
+  ctx.font = "11px sans-serif";
+  ctx.fillStyle = "#a8a29e";
+  ctx.fillText(`+${maxAbs.toExponential(1)}`, 6, 16);
+  ctx.fillText(`−${maxAbs.toExponential(1)}`, 6, H - PAD_B - 3);
   ctx.fillStyle = "#7dd3fc";
   ctx.fillText("h+", PAD_L + 4, H - 4);
   ctx.fillStyle = "#f0abfc";
   ctx.fillText("h×", PAD_L + 24, H - 4);
-  ctx.fillStyle = "rgba(170,180,200,0.9)";
+  ctx.fillStyle = "#a8a29e";
   ctx.fillText("time →", W - 46, H - 4);
 }
 
@@ -122,34 +121,23 @@ export function GWStrainPlot() {
   if (!show) return null;
 
   return (
-    <div className="pointer-events-auto absolute right-2 top-56 z-20 w-[330px] max-w-[calc(100vw-1rem)] sm:right-4 rounded-lg border border-zinc-700 bg-zinc-950/95 shadow-xl">
-      <div className="flex items-center justify-between border-b border-zinc-800 px-2.5 py-1.5">
-        <h3 className="text-[11px] font-semibold uppercase tracking-wide text-zinc-300">
-          GW Strain (quadrupole)
-        </h3>
-        <button onClick={toggleShow} className="text-zinc-500 hover:text-zinc-200">
-          <X size={12} />
-        </button>
-      </div>
-      <canvas ref={canvasRef} width={W} height={H} className="block" />
-      <div className="grid grid-cols-2 gap-x-3 gap-y-0.5 border-t border-zinc-800 px-2.5 py-1.5 font-mono text-[10px]">
-        <div className="flex justify-between">
-          <span className="text-zinc-500">f_GW</span>
-          <span>{readout ? readout.frequency.toPrecision(4) : "—"}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-zinc-500">|h|</span>
-          <span>{readout ? readout.amplitude.toExponential(2) : "—"}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-zinc-500">P_GW</span>
-          <span>{readout ? readout.luminosity.toExponential(2) : "—"}</span>
-        </div>
-        <div className="flex justify-between">
-          <span className="text-zinc-500">sep</span>
-          <span>{readout ? readout.separation.toPrecision(4) : "—"}</span>
-        </div>
-      </div>
-    </div>
+    <PlotCard title="Gravitational waves" onClose={toggleShow}>
+      <canvas ref={canvasRef} width={W} height={H} className="block w-full" />
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-0.5 px-3 pb-2.5 pt-1.5 text-xs">
+        {(
+          [
+            ["Frequency", readout?.frequency],
+            ["Strain", readout?.amplitude],
+            ["Power", readout?.luminosity],
+            ["Separation", readout?.separation],
+          ] as const
+        ).map(([label, value]) => (
+          <div key={label} className="flex justify-between gap-2">
+            <dt className="text-zinc-400">{label}</dt>
+            <dd>{value === undefined ? "–" : formatQuantity(value, 3)}</dd>
+          </div>
+        ))}
+      </dl>
+    </PlotCard>
   );
 }

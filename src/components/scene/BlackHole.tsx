@@ -1,54 +1,21 @@
 "use client";
 
 /**
- * Black hole rendering: event horizon, photon sphere, and a Doppler-beamed
- * accretion disk.
+ * Black hole rendering, in two tiers.
  *
- * A body renders as a black hole when it's explicitly tagged
- * (`isBlackHole`) or when it's fixed and its Schwarzschild radius
- * r_s = 2GM/c² is a meaningful fraction of its drawn radius. All radii scale
- * off r_s, so the geometry stays self-consistent at any mass:
+ * Medium and Cinematic trace light through curved spacetime
+ * (`<RayTracedHoles />`). Low draws a horizon sphere, a photon ring and a
+ * flat Doppler-beamed disk:
  *   horizon r_s · photon sphere 1.5 r_s · disk 3 r_s → 10 r_s
  */
 
 import { useFrame } from "@react-three/fiber";
 import { useEffect, useMemo, useRef } from "react";
 import * as THREE from "three";
-import type { CelestialBody } from "@/lib/physics/types";
 import { useQualityPreset } from "@/lib/render/quality-preset";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
-import { AccretionDisk } from "./AccretionDisk";
-
-/** r_s = 2GM/c², in simulation units. */
-export function schwarzschildRadius(mass: number, G: number, c: number): number {
-  if (c <= 0) return 0;
-  return (2 * G * mass) / (c * c);
-}
-
-/**
- * Bodies that should render as black holes, with their computed r_s.
- *
- * Either explicitly tagged, or genuinely compact — meaning the body lies
- * inside its own Schwarzschild radius (r_s ≥ its radius), which is the
- * actual physical definition. The strict form matters: a looser threshold
- * turns ordinary stars into black holes as soon as the simulation's `c` is
- * lowered, which is a setting users change freely.
- */
-export function findBlackHoles(
-  bodies: CelestialBody[],
-  G: number,
-  c: number
-): { body: CelestialBody; rs: number }[] {
-  const out: { body: CelestialBody; rs: number }[] = [];
-  for (const body of bodies) {
-    const rs = schwarzschildRadius(body.mass, G, c);
-    if (rs <= 0) continue;
-    if (body.isBlackHole || rs >= body.radius) {
-      out.push({ body, rs });
-    }
-  }
-  return out;
-}
+import { findBlackHoles } from "./black-hole-geometry";
+import { RayTracedHoles } from "./RayTracedHoles";
 
 const diskVertex = /* glsl */ `
   varying vec2 vLocal;
@@ -154,101 +121,76 @@ function makeDiskMaterial(rs: number): THREE.ShaderMaterial {
   });
 }
 
-function SingleBlackHole({
-  body,
-  rs,
-  volumetric,
-}: {
-  body: CelestialBody;
-  rs: number;
-  volumetric: boolean;
-}) {
+function FlatBlackHole({ id }: { id: string }) {
   const groupRef = useRef<THREE.Group>(null);
   const diskRef = useRef<THREE.Mesh>(null);
-  // The material is created and attached inside an effect, and only ever
-  // touched from useFrame — both run after React's commit, so mutating its
-  // uniforms per frame stays outside render.
-  const materialRef = useRef<THREE.ShaderMaterial | null>(null);
+  // Built for r_s = 1 and scaled by the group, so a merger that doubles the
+  // mass needs no new geometry or shader.
+  const material = useMemo(() => makeDiskMaterial(1), []);
+  useEffect(() => () => material.dispose(), [material]);
 
-  useEffect(() => {
-    // The Cinematic preset swaps in the raymarched <AccretionDisk />, which
-    // owns its own material — building this one too would leak a program.
-    if (volumetric) return;
-    const material = makeDiskMaterial(rs);
-    materialRef.current = material;
-    if (diskRef.current) diskRef.current.material = material;
-    return () => {
-      materialRef.current = null;
-      material.dispose();
-    };
-  }, [rs, volumetric]);
-
-  useFrame(({ camera, clock }) => {
+  useFrame(({ camera }) => {
     const group = groupRef.current;
-    if (!group) return;
-    const live = useSimulationStore.getState().system.bodies.find((b) => b.id === body.id);
-    if (live) group.position.set(live.position.x, live.position.y, live.position.z);
+    const disk = diskRef.current;
+    if (!group || !disk) return;
+    const { system, speedOfLight, simTime } = useSimulationStore.getState();
+    const hole = findBlackHoles(system.bodies, system.G, speedOfLight).find(
+      ({ body }) => body.id === id
+    );
+    group.visible = hole !== undefined;
+    if (!hole) return;
+    group.position.copy(hole.body.position as THREE.Vector3);
+    group.scale.setScalar(hole.rs);
 
-    // On the Cinematic preset the disk is <AccretionDisk />, which drives its
-    // own uniforms — the group still has to be positioned either way, so this
-    // returns after the move rather than before it.
-    const material = materialRef.current;
-    if (!material) return;
-
-    material.uniforms.uTime!.value = clock.elapsedTime;
+    const { uniforms } = disk.material as THREE.ShaderMaterial;
+    uniforms.uTime!.value = simTime;
     // Which in-plane direction currently rotates toward the camera, so the
     // beamed limb tracks the viewpoint instead of being baked in.
-    const toCamera = camera.position.clone().sub(group.position).setY(0);
-    if (toCamera.lengthSq() > 1e-8) {
-      (material.uniforms.uApproach!.value as THREE.Vector3).copy(toCamera.normalize());
-    }
+    const approach = uniforms.uApproach!.value as THREE.Vector3;
+    approach.copy(camera.position).sub(group.position).setY(0);
+    if (approach.lengthSq() > 1e-8) approach.normalize();
+    else approach.set(1, 0, 0);
   });
 
   return (
     <group ref={groupRef}>
       {/* Event horizon: unlit, absolutely black. */}
-      <mesh>
-        <sphereGeometry args={[rs, 32, 24]} />
+      <mesh onClick={(event) => {
+        event.stopPropagation();
+        useSimulationStore.getState().selectBody(id);
+      }}>
+        <sphereGeometry args={[1, 32, 24]} />
         <meshBasicMaterial color="#000000" />
       </mesh>
 
       {/* Photon sphere at 1.5 r_s. */}
       <mesh rotation={[Math.PI / 2, 0, 0]}>
-        <torusGeometry args={[rs * 1.5, rs * 0.045, 10, 96]} />
+        <torusGeometry args={[1.5, 0.045, 10, 96]} />
         <meshBasicMaterial color="#fff3d0" transparent opacity={0.9} blending={THREE.AdditiveBlending} />
       </mesh>
 
       {/* Accretion disk, 3 r_s → 10 r_s. */}
-      {volumetric ? (
-        <AccretionDisk innerRadius={rs * 3} outerRadius={rs * 10} thickness={rs * 0.22} />
-      ) : (
-        // Flat Doppler-beamed disk (material attached in the effect above).
-        <mesh ref={diskRef} rotation={[-Math.PI / 2, 0, 0]}>
-          <planeGeometry args={[rs * 22, rs * 22, 1, 1]} />
-        </mesh>
-      )}
+      <mesh ref={diskRef} material={material} rotation={[-Math.PI / 2, 0, 0]}>
+        <planeGeometry args={[22, 22, 1, 1]} />
+      </mesh>
     </group>
   );
 }
 
 export function BlackHole() {
-  const bodies = useSimulationStore((s) => s.system.bodies);
-  const G = useSimulationStore((s) => s.system.G);
-  const c = useSimulationStore((s) => s.speedOfLight);
-  const features = useQualityPreset();
+  // A string of ids, not the bodies: those are new objects on every step.
+  const key = useSimulationStore((s) =>
+    findBlackHoles(s.system.bodies, s.system.G, s.speedOfLight)
+      .map(({ body }) => body.id)
+      .join("\n")
+  );
+  const { holeTraceSteps } = useQualityPreset();
+  if (!key) return null;
 
-  const holes = useMemo(() => findBlackHoles(bodies, G, c), [bodies, G, c]);
-
-  return (
-    <>
-      {holes.map(({ body, rs }) => (
-        <SingleBlackHole
-          key={body.id}
-          body={body}
-          rs={rs}
-          volumetric={features.volumetricDisk}
-        />
-      ))}
-    </>
+  const ids = key.split("\n");
+  return holeTraceSteps > 0 ? (
+    <RayTracedHoles ids={ids} steps={holeTraceSteps} />
+  ) : (
+    ids.map((id) => <FlatBlackHole key={id} id={id} />)
   );
 }

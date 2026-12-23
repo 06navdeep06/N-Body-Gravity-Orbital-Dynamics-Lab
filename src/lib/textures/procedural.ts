@@ -1,27 +1,12 @@
 /**
- * Procedurally generated fallback textures.
+ * Small maps generated on the CPU: ring profiles and the asteroid rock normal.
  *
- * The photorealistic renderer wants PBR maps for every body, but the app
- * ships with no bundled imagery and is deployed as a static export — a
- * missing file must never be able to break startup. So every map has a
- * procedural twin generated here on a 2D canvas, and the loader in
- * `texture-library.ts` falls back to these whenever a real asset is absent
- * or fails to decode.
- *
- * Everything is sampled from 3D value noise evaluated on the unit sphere
- * rather than from 2D noise in UV space. That costs a direction vector per
- * texel but removes the seam at u = 0/1 and the pinching at the poles, which
- * a 2D-noise equirectangular map always shows.
+ * The app ships with no bundled imagery and is deployed as a static export, so
+ * every map needs a generated twin. Planet surfaces are painted on the GPU
+ * instead (`surface-baker.ts`); these two are cheap enough not to need it.
  */
 
 import * as THREE from "three";
-
-/** Equirectangular map size. Small on purpose: these are generated on the
- *  main thread, and 512x256 keeps that under a frame's worth of work. */
-const EQUIRECT_WIDTH = 512;
-const EQUIRECT_HEIGHT = 256;
-
-export type SurfaceKind = "rocky" | "terrestrial" | "gas" | "icy" | "star";
 
 // ---------------------------------------------------------------------------
 // Noise
@@ -116,19 +101,6 @@ function createCanvas(width: number, height: number): HTMLCanvasElement {
   return canvas;
 }
 
-/**
- * Direction on the unit sphere for an equirectangular texel. `v = 0` is the
- * south pole, matching three's SphereGeometry UV convention.
- */
-function equirectDirection(u: number, v: number, out: [number, number, number]): void {
-  const phi = u * Math.PI * 2;
-  const theta = v * Math.PI;
-  const sinTheta = Math.sin(theta);
-  out[0] = sinTheta * Math.cos(phi);
-  out[1] = Math.cos(theta);
-  out[2] = sinTheta * Math.sin(phi);
-}
-
 function finishTexture(canvas: HTMLCanvasElement, srgb: boolean): THREE.CanvasTexture {
   const texture = new THREE.CanvasTexture(canvas);
   texture.wrapS = THREE.RepeatWrapping;
@@ -166,279 +138,30 @@ function mixRgb(a: Rgb, b: Rgb, t: number): Rgb {
 }
 
 // ---------------------------------------------------------------------------
-// Surface height field — shared by albedo, normal and roughness so the three
-// maps describe the same world instead of three unrelated ones.
-// ---------------------------------------------------------------------------
-
-/**
- * Elevation in [0,1] for a direction on the sphere. `kind` selects the
- * character: continents for rocky/terrestrial worlds, zonal bands for gas
- * giants, granulation cells for stars.
- */
-function elevation(kind: SurfaceKind, d: [number, number, number], seed: number): number {
-  const [x, y, z] = d;
-  switch (kind) {
-    case "gas": {
-      // Zonal banding: latitude stripes advected by turbulence, which is what
-      // makes Jovian belts read as flow rather than as painted lines.
-      const turbulence = fbm3(x * 2.4, y * 2.4, z * 2.4, seed, 4) - 0.5;
-      const bands = Math.sin((y + turbulence * 0.35) * 11.0) * 0.5 + 0.5;
-      const storms = ridged3(x * 5.5, y * 9.0, z * 5.5, seed + 31, 3);
-      return clamp01(bands * 0.72 + storms * 0.28);
-    }
-    case "star": {
-      // Granulation: small convective cells over a slow large-scale variation.
-      const cells = ridged3(x * 9.0, y * 9.0, z * 9.0, seed, 3);
-      const broad = fbm3(x * 2.2, y * 2.2, z * 2.2, seed + 77, 3);
-      return clamp01(0.55 + cells * 0.3 + broad * 0.15 - 0.25);
-    }
-    case "icy": {
-      const base = fbm3(x * 3.2, y * 3.2, z * 3.2, seed, 5);
-      const cracks = 1 - ridged3(x * 7.0, y * 7.0, z * 7.0, seed + 13, 3);
-      return clamp01(base * 0.75 + cracks * 0.25);
-    }
-    case "rocky":
-    case "terrestrial":
-    default: {
-      const continents = fbm3(x * 1.9, y * 1.9, z * 1.9, seed, 5);
-      const mountains = ridged3(x * 6.0, y * 6.0, z * 6.0, seed + 401, 4);
-      return clamp01(continents * 0.78 + mountains * 0.22);
-    }
-  }
-}
-
-/** Sea level for kinds that have oceans; anything below is water. */
-const OCEAN_LEVEL = 0.48;
-
-// ---------------------------------------------------------------------------
-// Albedo
-// ---------------------------------------------------------------------------
-
-/**
- * Equirectangular albedo map tinted toward `baseColor`, so a procedurally
- * generated body still reads as "the blue one" / "the red one" the way the
- * flat-shaded renderer did.
- */
-export function proceduralAlbedo(
-  baseColor: THREE.ColorRepresentation,
-  seed: number,
-  kind: SurfaceKind
-): THREE.CanvasTexture | null {
-  if (!canDraw()) return null;
-  const canvas = createCanvas(EQUIRECT_WIDTH, EQUIRECT_HEIGHT);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-
-  const base = toRgb(new THREE.Color(baseColor));
-  const image = ctx.createImageData(EQUIRECT_WIDTH, EQUIRECT_HEIGHT);
-  const data = image.data;
-  const dir: [number, number, number] = [0, 0, 0];
-
-  // Palette endpoints derived from the body's own colour so the tint carries.
-  const dark = mixRgb(base, { r: 0.02, g: 0.03, b: 0.06 }, 0.62);
-  const light = mixRgb(base, { r: 1, g: 1, b: 1 }, 0.55);
-  const ocean = mixRgb(base, { r: 0.02, g: 0.09, b: 0.28 }, 0.7);
-  const shore = mixRgb(base, { r: 0.85, g: 0.78, b: 0.55 }, 0.45);
-
-  for (let py = 0; py < EQUIRECT_HEIGHT; py++) {
-    const v = (py + 0.5) / EQUIRECT_HEIGHT;
-    for (let px = 0; px < EQUIRECT_WIDTH; px++) {
-      const u = (px + 0.5) / EQUIRECT_WIDTH;
-      equirectDirection(u, v, dir);
-      const h = elevation(kind, dir, seed);
-
-      let color: Rgb;
-      if (kind === "terrestrial") {
-        if (h < OCEAN_LEVEL) {
-          // Deeper water is darker — depth read straight off the height field.
-          color = mixRgb(mixRgb(ocean, { r: 0, g: 0.02, b: 0.08 }, 0.6), ocean, h / OCEAN_LEVEL);
-        } else {
-          const land = (h - OCEAN_LEVEL) / (1 - OCEAN_LEVEL);
-          color = mixRgb(shore, light, land);
-          color = mixRgb(color, dark, 1 - land * 0.8);
-        }
-        // Polar ice caps.
-        const lat = Math.abs(dir[1]);
-        const ice = clamp01((lat - 0.78) / 0.22);
-        if (ice > 0) color = mixRgb(color, { r: 0.93, g: 0.96, b: 1 }, ice * 0.9);
-      } else if (kind === "star") {
-        color = mixRgb(mixRgb(base, { r: 1, g: 0.85, b: 0.55 }, 0.4), { r: 1, g: 1, b: 0.95 }, h);
-      } else {
-        color = mixRgb(dark, light, h);
-      }
-
-      const offset = (py * EQUIRECT_WIDTH + px) * 4;
-      data[offset] = Math.round(clamp01(color.r) * 255);
-      data[offset + 1] = Math.round(clamp01(color.g) * 255);
-      data[offset + 2] = Math.round(clamp01(color.b) * 255);
-      data[offset + 3] = 255;
-    }
-  }
-
-  ctx.putImageData(image, 0, 0);
-  return finishTexture(canvas, true);
-}
-
-// ---------------------------------------------------------------------------
-// Normal map
-// ---------------------------------------------------------------------------
-
-/**
- * Tangent-space normal map built from the same height field as the albedo,
- * by central differences in UV. Water is flattened deliberately: ocean
- * surfaces are not topography, and letting continental noise ripple across
- * them destroys the specular highlight the roughness map sets up.
- */
-export function proceduralNormal(
-  seed: number,
-  kind: SurfaceKind,
-  strength = 1
-): THREE.CanvasTexture | null {
-  if (!canDraw()) return null;
-  const canvas = createCanvas(EQUIRECT_WIDTH, EQUIRECT_HEIGHT);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-
-  const image = ctx.createImageData(EQUIRECT_WIDTH, EQUIRECT_HEIGHT);
-  const data = image.data;
-  const dir: [number, number, number] = [0, 0, 0];
-  const du = 1 / EQUIRECT_WIDTH;
-  const dv = 1 / EQUIRECT_HEIGHT;
-
-  const sample = (u: number, v: number): number => {
-    equirectDirection(u - Math.floor(u), clamp01(v), dir);
-    const h = elevation(kind, dir, seed);
-    if (kind === "terrestrial" && h < OCEAN_LEVEL) return OCEAN_LEVEL;
-    return h;
-  };
-
-  for (let py = 0; py < EQUIRECT_HEIGHT; py++) {
-    const v = (py + 0.5) / EQUIRECT_HEIGHT;
-    for (let px = 0; px < EQUIRECT_WIDTH; px++) {
-      const u = (px + 0.5) / EQUIRECT_WIDTH;
-      const hL = sample(u - du, v);
-      const hR = sample(u + du, v);
-      const hD = sample(u, v - dv);
-      const hU = sample(u, v + dv);
-
-      // Slope scaled by texel size so the perturbation is resolution-independent.
-      const nx = (hL - hR) * strength * 6;
-      const ny = (hD - hU) * strength * 6;
-      const nz = 1;
-      const len = Math.hypot(nx, ny, nz);
-
-      const offset = (py * EQUIRECT_WIDTH + px) * 4;
-      data[offset] = Math.round((nx / len * 0.5 + 0.5) * 255);
-      data[offset + 1] = Math.round((ny / len * 0.5 + 0.5) * 255);
-      data[offset + 2] = Math.round((nz / len * 0.5 + 0.5) * 255);
-      data[offset + 3] = 255;
-    }
-  }
-
-  ctx.putImageData(image, 0, 0);
-  // Normal maps are data, not colour — tagging them sRGB would bend the vectors.
-  return finishTexture(canvas, false);
-}
-
-// ---------------------------------------------------------------------------
-// Roughness map
-// ---------------------------------------------------------------------------
-
-/**
- * Roughness/specular mask. On terrestrial worlds this is what separates
- * mirror-like oceans (low roughness, so the star glints off them) from matte
- * land — the single cue that most sells a planet as photoreal.
- */
-export function proceduralRoughness(seed: number, kind: SurfaceKind): THREE.CanvasTexture | null {
-  if (!canDraw()) return null;
-  const canvas = createCanvas(EQUIRECT_WIDTH, EQUIRECT_HEIGHT);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-
-  const image = ctx.createImageData(EQUIRECT_WIDTH, EQUIRECT_HEIGHT);
-  const data = image.data;
-  const dir: [number, number, number] = [0, 0, 0];
-
-  for (let py = 0; py < EQUIRECT_HEIGHT; py++) {
-    const v = (py + 0.5) / EQUIRECT_HEIGHT;
-    for (let px = 0; px < EQUIRECT_WIDTH; px++) {
-      const u = (px + 0.5) / EQUIRECT_WIDTH;
-      equirectDirection(u, v, dir);
-      const h = elevation(kind, dir, seed);
-
-      let roughness: number;
-      if (kind === "terrestrial") {
-        roughness = h < OCEAN_LEVEL ? 0.12 : 0.72 + (h - OCEAN_LEVEL) * 0.3;
-        const ice = clamp01((Math.abs(dir[1]) - 0.78) / 0.22);
-        roughness = roughness + (0.35 - roughness) * ice;
-      } else if (kind === "icy") {
-        roughness = 0.3 + h * 0.35;
-      } else if (kind === "gas") {
-        roughness = 0.85 + h * 0.1;
-      } else if (kind === "star") {
-        roughness = 1;
-      } else {
-        roughness = 0.7 + h * 0.25;
-      }
-
-      const value = Math.round(clamp01(roughness) * 255);
-      const offset = (py * EQUIRECT_WIDTH + px) * 4;
-      data[offset] = value;
-      data[offset + 1] = value;
-      data[offset + 2] = value;
-      data[offset + 3] = 255;
-    }
-  }
-
-  ctx.putImageData(image, 0, 0);
-  return finishTexture(canvas, false);
-}
-
-// ---------------------------------------------------------------------------
-// Cloud alpha map
-// ---------------------------------------------------------------------------
-
-/**
- * Cloud shell texture: white RGB with cloud cover in alpha, so one map can
- * serve as both `map` and `alphaMap` on the shell. `coverage` in [0,1] shifts
- * the threshold — Venus wants near-total cover, Mars almost none.
- */
-export function proceduralClouds(seed: number, coverage = 0.5): THREE.CanvasTexture | null {
-  if (!canDraw()) return null;
-  const canvas = createCanvas(EQUIRECT_WIDTH, EQUIRECT_HEIGHT);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-
-  const image = ctx.createImageData(EQUIRECT_WIDTH, EQUIRECT_HEIGHT);
-  const data = image.data;
-  const dir: [number, number, number] = [0, 0, 0];
-  const threshold = 1 - coverage;
-
-  for (let py = 0; py < EQUIRECT_HEIGHT; py++) {
-    const v = (py + 0.5) / EQUIRECT_HEIGHT;
-    for (let px = 0; px < EQUIRECT_WIDTH; px++) {
-      const u = (px + 0.5) / EQUIRECT_WIDTH;
-      equirectDirection(u, v, dir);
-      // Zonal stretch (x4 in longitude vs latitude) mimics banded circulation.
-      const n = fbm3(dir[0] * 3.0, dir[1] * 7.0, dir[2] * 3.0, seed + 909, 5);
-      const wisps = ridged3(dir[0] * 8.0, dir[1] * 14.0, dir[2] * 8.0, seed + 55, 3);
-      const density = clamp01((n * 0.7 + wisps * 0.3 - threshold) / Math.max(0.15, 1 - threshold));
-
-      const offset = (py * EQUIRECT_WIDTH + px) * 4;
-      data[offset] = 255;
-      data[offset + 1] = 255;
-      data[offset + 2] = 255;
-      data[offset + 3] = Math.round(clamp01(density * 1.15) * 255);
-    }
-  }
-
-  ctx.putImageData(image, 0, 0);
-  return finishTexture(canvas, true);
-}
-
-// ---------------------------------------------------------------------------
 // Ring map
 // ---------------------------------------------------------------------------
+
+/**
+ * Optical depth of Saturn's main rings by distance, in planet radii (Cassini
+ * occultation profile, simplified): faint C ring, opaque B ring, the Cassini
+ * Division, then the A ring with the Encke Gap near its outer edge.
+ */
+const SATURN_DENSITY: readonly (readonly [number, number])[] = [
+  [1.24, 0.06], [1.4, 0.14], [1.52, 0.2], [1.53, 0.72], [1.65, 0.86], [1.8, 1],
+  [1.948, 0.96], [1.955, 0.1], [2.02, 0.16], [2.03, 0.72], [2.12, 0.6],
+  [2.208, 0.58], [2.212, 0.02], [2.217, 0.02], [2.221, 0.56], [2.268, 0.5], [2.272, 0], [2.29, 0],
+];
+
+function saturnDensity(t: number): number {
+  const first = SATURN_DENSITY[0]![0];
+  const last = SATURN_DENSITY[SATURN_DENSITY.length - 1]![0];
+  const r = first + t * (last - first);
+  const after = SATURN_DENSITY.findIndex(([edge]) => edge >= r);
+  if (after <= 0) return SATURN_DENSITY[0]![1];
+  const [r0, d0] = SATURN_DENSITY[after - 1]!;
+  const [r1, d1] = SATURN_DENSITY[after]!;
+  return d0 + ((d1 - d0) * (r - r0)) / (r1 - r0);
+}
 
 /**
  * Ring texture as a 1-D radial profile stretched to a thin strip: `u` runs
@@ -448,10 +171,11 @@ export function proceduralClouds(seed: number, coverage = 0.5): THREE.CanvasText
  */
 export function proceduralRingMap(
   baseColor: THREE.ColorRepresentation,
-  seed: number
+  seed: number,
+  isSaturn = false
 ): THREE.CanvasTexture | null {
   if (!canDraw()) return null;
-  const width = 512;
+  const width = 1024;
   const canvas = createCanvas(width, 4);
   const ctx = canvas.getContext("2d");
   if (!ctx) return null;
@@ -465,18 +189,15 @@ export function proceduralRingMap(
   for (let px = 0; px < width; px++) {
     const t = (px + 0.5) / width;
 
-    // Fine ringlets plus a couple of wide divisions (Cassini-like gaps).
-    let density = 0.55 + 0.45 * fbm3(t * 42, 0.5, 0.5, seed, 4);
-    density *= 0.35 + 0.65 * fbm3(t * 160, 3.5, 1.5, seed + 21, 3);
-    for (const [center, halfWidth] of [
-      [0.42, 0.035],
-      [0.71, 0.018],
-    ] as const) {
-      const gap = 1 - clamp01(1 - Math.abs(t - center) / halfWidth);
-      density *= gap;
+    const ringlets = 0.62 + 0.76 * (fbm3(t * 90, 0.5, 0.5, seed, 4) - 0.25);
+    let density: number;
+    if (isSaturn) {
+      density = saturnDensity(t) * ringlets;
+    } else {
+      density = 0.75 * ringlets * (1 - clamp01(1 - Math.abs(t - 0.42) / 0.035));
+      // Soft inner and outer falloff so the annulus has no hard cut.
+      density *= clamp01(t / 0.06) * clamp01((1 - t) / 0.08);
     }
-    // Soft inner and outer falloff so the annulus has no hard cut.
-    density *= clamp01(t / 0.06) * clamp01((1 - t) / 0.08);
 
     const color = mixRgb(dim, bright, clamp01(density));
     for (let py = 0; py < 4; py++) {
@@ -492,78 +213,6 @@ export function proceduralRingMap(
   const texture = finishTexture(canvas, true);
   texture.wrapS = THREE.ClampToEdgeWrapping;
   texture.wrapT = THREE.RepeatWrapping;
-  return texture;
-}
-
-// ---------------------------------------------------------------------------
-// Starfield environment
-// ---------------------------------------------------------------------------
-
-/**
- * Equirectangular starfield used as the scene background when no HDRI is
- * present. Stars are drawn as radial sprites with a colour temperature
- * distribution, over a faint galactic band, so the fallback still reads as
- * deep space rather than as flat black.
- */
-let starfieldCache: THREE.CanvasTexture | null | undefined;
-
-export function proceduralStarfield(seed = 1337): THREE.CanvasTexture | null {
-  if (starfieldCache !== undefined) return starfieldCache;
-  starfieldCache = buildStarfield(seed);
-  return starfieldCache;
-}
-
-function buildStarfield(seed: number): THREE.CanvasTexture | null {
-  if (!canDraw()) return null;
-  const width = 2048;
-  const height = 1024;
-  const canvas = createCanvas(width, height);
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return null;
-
-  ctx.fillStyle = "#03040a";
-  ctx.fillRect(0, 0, width, height);
-
-  // Galactic band: a diffuse, slightly tilted nebular streak.
-  const band = ctx.createLinearGradient(0, height * 0.32, 0, height * 0.68);
-  band.addColorStop(0, "rgba(30,40,80,0)");
-  band.addColorStop(0.5, "rgba(70,80,130,0.22)");
-  band.addColorStop(1, "rgba(30,40,80,0)");
-  ctx.fillStyle = band;
-  ctx.fillRect(0, 0, width, height);
-
-  let rngState = seed >>> 0;
-  const rng = (): number => {
-    rngState = (Math.imul(rngState ^ (rngState >>> 15), 1 | rngState) + 0x6d2b79f5) >>> 0;
-    return rngState / 4294967296;
-  };
-
-  const STAR_COUNT = 4200;
-  for (let i = 0; i < STAR_COUNT; i++) {
-    const x = rng() * width;
-    // acos-distributed latitude keeps star density uniform on the sphere
-    // instead of piling up at the poles the way uniform-in-v would.
-    const y = (Math.acos(1 - 2 * rng()) / Math.PI) * height;
-    const magnitude = Math.pow(rng(), 3.2);
-    const radius = 0.4 + magnitude * 2.6;
-    const temperature = rng();
-    const r = 190 + temperature * 65;
-    const g = 195 + Math.sin(temperature * Math.PI) * 45;
-    const b = 205 + (1 - temperature) * 50;
-    const alpha = 0.25 + magnitude * 0.75;
-
-    const gradient = ctx.createRadialGradient(x, y, 0, x, y, radius);
-    gradient.addColorStop(0, `rgba(${r | 0},${g | 0},${b | 0},${alpha})`);
-    gradient.addColorStop(1, `rgba(${r | 0},${g | 0},${b | 0},0)`);
-    ctx.fillStyle = gradient;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  const texture = finishTexture(canvas, true);
-  texture.mapping = THREE.EquirectangularReflectionMapping;
-  texture.wrapS = THREE.RepeatWrapping;
   return texture;
 }
 

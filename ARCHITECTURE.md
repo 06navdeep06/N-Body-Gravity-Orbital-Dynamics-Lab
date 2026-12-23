@@ -124,57 +124,54 @@ graph LR
 |------|---------|
 | `usePhysicsWorker.ts` | Worker lifecycle, `requestAnimationFrame` loop, backpressure, GPU fallback, state sync |
 | `useAnalysisWorker.ts` | Background analysis worker lifecycle (Lyapunov, chaos heatmap) |
-| `useKeyboardShortcuts.ts` | Global keyboard shortcut handler (Space, R, G, T, 1–6, Esc, Delete, ?) |
+| `useKeyboardShortcuts.ts` | Global keyboard shortcuts, listed for users in `ShortcutsCheatsheet.tsx` |
+| `useViewportInsets.ts` | Reports how much of the scene the open panels cover, so the camera can centre it in the rest |
 
 ### `src/components/scene/` — 3D Scene (React Three Fiber)
 
 | Component | Purpose |
 |-----------|---------|
-| `Scene.tsx` | Root `<Canvas>` — lights, stars skybox, grid, post-processing, all child scene components |
-| `Bodies.tsx` | `<InstancedMesh>` for 50+ bodies, individual `<Sphere>` below that, click/hover selection |
-| `Trails.tsx` | Per-body orbit trails as `<Line>` with gradient opacity |
-| `VelocityArrows.tsx` | Velocity vector arrows per body |
-| `OrbitEllipse.tsx` | Predicted Keplerian orbit ellipse (dashed line, oriented by i/Ω/ω) |
-| `CameraController.tsx` | Applies active camera mode in `useFrame` with lerped transitions |
-| `SpacetimeGrid.tsx` | Deformable XZ plane vertex-displaced by gravitational potential (custom shader) |
-| `HillSphere.tsx` | Translucent wireframe sphere at Hill radius |
-| `RocheLimit.tsx` | Red ring at Roche limit distance with TIDAL DISRUPTION ZONE warning |
-| `LagrangeMarkers.tsx` | L1–L5 diamond markers with stability coloring |
-| `LaunchPreview.tsx` | Shift+click ghost sphere + drag arrow for slingshot body launch |
-| `TransferArc.tsx` | Hohmann/Lambert transfer orbit arc visualization |
-| `CollisionBursts.tsx` | Particle burst effect at collision points |
-| `StarEffects.tsx` | `<Sparkles>` corona and `<Lensflare>` for star bodies |
-| `BlackHole.tsx` | Event horizon sphere, photon sphere torus, accretion disk with Doppler shader |
-| `LensingEffect.tsx` | Custom post-processing pass for gravitational lensing UV warp |
-| `GWRipple.tsx` | Expanding concentric rings for gravitational wave fronts |
-| `ResonanceWeb.tsx` | Colored arcs connecting resonant body pairs |
-| `ChaosHeatmap.tsx` | 2D texture overlay of Lyapunov exponent grid |
-| `TidalStream.tsx` | Stretched particle rendering for tidal debris |
-| `XRScene.tsx` | WebXR wrapper — controllers, hand tracking, VR UI panels |
+| `Scene.tsx` | Root `<Canvas>`: lights, sky, camera, post-processing |
+| `CameraController.tsx` | Camera modes, opening shot, and centring the scene between open panels |
+| `Bodies.tsx`, `InstancedDebris.tsx`, `GlowPoints.tsx` | Instanced spheres, instanced rocks, and one-draw-call points for bodies a few pixels across |
+| `PhotorealisticBodies.tsx`, `PhotorealisticBody.tsx`, `StarBody.tsx` | Textured planets with clouds, atmosphere and rings; stars with granulation and corona |
+| `BlackHole.tsx`, `RayTracedHoles.tsx` | Black holes. Light paths are integrated per pixel; a pair is traced together. Low detail falls back to flat geometry |
+| `BodyLabels.tsx` | Names and the selection reticle, positioned directly in the DOM each frame |
+| `LineLayer.tsx` | A batch of line segments redrawn each frame in one draw call. The next row's overlays are built on it |
+| `OrbitEllipse.tsx`, `VelocityArrows.tsx`, `HillSphere.tsx`, `RocheLimit.tsx`, `LagrangeMarkers.tsx`, `ResonanceWeb.tsx` | Overlays toggled in the View tab |
+| `SpacetimeGrid.tsx` | Sheet displaced by the summed potential, with lines drawn in the shader |
+| `Trails.tsx`, `CollisionBursts.tsx`, `TidalStream.tsx`, `GWRipple.tsx` | Orbit trails, collision sparks, tidal debris, gravitational wave fronts |
+| `LaunchPreview.tsx`, `TransferArc.tsx`, `ChaosHeatmap.tsx`, `MLTrajectory.tsx` | Tool previews |
+| `FirstFrame.tsx` | Tells the loading overlay when there is something to see |
+
+Overlays take their size from `useSceneFrame()` (`src/lib/render/use-scene-frame.ts`), never from fixed units: scenes range from a few AU to a few hundred units across.
 
 ### `src/components/ui/` — DOM UI Panels
 
 | Component | Purpose |
 |-----------|---------|
-| `ControlSidebar.tsx` | Left sidebar — simulation controls, view toggles, preset selector, physics options |
-| `BodyInspector.tsx` | Right panel — selected body properties, orbital elements, editable fields |
-| `BodyLauncher.tsx` | FAB + panel — categorized catalogue of real objects, search, host selection, auto-computed circular/elliptical orbits; Custom tab for raw values |
-| `EnergyDashboard.tsx` | Bottom overlay — KE/PE/TE sparkline, angular momentum, drift warning |
-| `TimelineBar.tsx` | Bottom scrub bar — history timeline, snapshot save/restore |
-| `TransferPlanner.tsx` | Modal — Hohmann/bi-elliptic planner, Δv budget comparison |
-| `ExportMenu.tsx` | Top-right dropdown — CSV, JSON, PNG, WebM, share link |
-| `FormulaOverlay.tsx` | Contextual KaTeX-rendered physics formulas |
-| `PhysicsTooltips.tsx` | Hover tooltips explaining physics quantities and units |
-| `PhaseSpaceDiagram.tsx` | 2D canvas — Poincaré section + phase-space trajectory plots |
-| `GWStrainPlot.tsx` | 2D canvas — real-time h₊/h× gravitational wave strain waveforms |
-| `ResonancePanel.tsx` | Panel — resonance list + Kirkwood gap histogram |
-| `ChaosIndicator.tsx` | Body inspector widget — Lyapunov exponent with stability coloring |
-| `ScriptEditor.tsx` | Code editor for user-written JavaScript scenarios |
-| `LoadingOverlay.tsx` | Spinning galaxy animation during hydration |
-| `OnboardingTour.tsx` | First-visit 5-step tooltip sequence |
-| `ShortcutsCheatsheet.tsx` | Keyboard shortcut modal (triggered by ?) |
-| `EnterVrButton.tsx` | WebXR session entry button (hidden when unsupported) |
-| `DisruptionToasts.tsx` | Toast notifications for tidal disruption events |
+| `controls.tsx`, `Menu.tsx`, `Dialog.tsx` | The buttons, switches, sliders, menus and modals every panel is built from |
+| `TopBar.tsx` | Scenario title, tools and export |
+| `ScenarioPanel.tsx`, `OrbitThumbnail.tsx` | Scenario list. Thumbnails are integrated from each preset's own bodies by `presets/orbit-trace.ts` |
+| `inspector/` | Right panel, or bottom sheet on phones. Tabs: Body, View, Physics |
+| `Transport.tsx` | Play, restart, timeline, speed, snapshots and readouts |
+| `PlotDock.tsx` | Column of live plots: `GWStrainPlot`, `PhaseSpaceDiagram`, `ResonancePanel`, `MLDashboard`, `FormulaOverlay` |
+| `BodyLauncher.tsx` | Catalogue of real objects with computed orbits, plus a Custom tab for raw values |
+| `ProceduralPanel.tsx`, `ScriptEditor.tsx`, `TransferPlanner.tsx`, `AnalyticsDashboard.tsx` | Tools |
+| `ExportMenu.tsx`, `EnterVrButton.tsx` | Share link, image, video and data; VR entry where supported |
+| `ChaosIndicator.tsx`, `PhysicsTooltips.tsx` | Lyapunov measurement and term explanations in the Body tab |
+| `FirstRunHint.tsx`, `LoadingOverlay.tsx`, `ShortcutsCheatsheet.tsx`, `DisruptionToasts.tsx`, `PerformanceOverlay.tsx` | Hints, loading, help, notices, profiler |
+
+Which panels are open lives in `src/lib/stores/ui-store.ts`. Readouts of the running simulation use `useSampled()` rather than subscribing to every physics step.
+
+### Rendering support
+
+| File | Purpose |
+|------|---------|
+| `src/lib/render/noise-texture.ts` | 3D noise volume shared by the shaders; computing noise inline made shaders take tens of seconds to compile on Windows |
+| `src/lib/render/sky.ts` | Star field and galaxy, evaluated per direction so that black holes can bend it |
+| `src/lib/textures/surface-baker.ts` | Paints planet surfaces on the GPU |
+| `src/pipeline/CinematicPipeline.tsx` | Bloom, vignette and tone mapping |
 
 ---
 
@@ -184,16 +181,14 @@ graph LR
 
 | Range | Backend | Algorithm | Expected FPS |
 |-------|---------|-----------|-------------|
-| 1–50 | CPU Worker | Direct O(N²) RK4 | 60+ |
-| 50–500 | CPU Worker | Barnes-Hut octree O(N log N) | 60 |
+| 1–500 | CPU Worker | Direct O(N²) RK4 | 60+ |
 | 500–50,000 | WebGPU Compute | Brute-force tiled Leapfrog | 60 (GPU-dependent) |
 
 ### Rendering Optimization
 
-- **Instanced meshes** for >50 bodies (single draw call)
+- **Instanced meshes, points and line batches**, so that body count barely affects draw calls
 - **`useFrame` + `getState()`** pattern — scene components read store imperatively inside the render loop, avoiding React re-renders from Zustand subscriptions
-- **`React.memo`** on all scene components
-- **Post-processing** (bloom, lensing) toggleable and auto-disabled at low FPS
+- **Detail tiers** (Low, Medium, Cinematic) chosen in the View tab, stepping down by themselves at low FPS
 - **Adaptive trail length** — halved when frame budget is exceeded
 
 ### Worker Backpressure

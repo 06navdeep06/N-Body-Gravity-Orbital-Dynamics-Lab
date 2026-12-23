@@ -3,7 +3,7 @@
  * instantaneous state vector (r, v) relative to a chosen primary body.
  *
  * All angles are returned in radians; callers format for display (the
- * BodyInspector UI converts inclination/RAAN/argument-of-periapsis to
+ * body panel converts inclination/RAAN/argument-of-periapsis to
  * degrees).
  */
 
@@ -32,6 +32,16 @@ export interface OrbitalElements {
 }
 
 const EPS = 1e-9;
+
+/**
+ * Scenes lie in the xz plane with y up, while the elements below are defined
+ * against xy with z up. Convert both bodies first, or every flat orbit reads
+ * as inclined by 90 degrees.
+ */
+export function zUp(body: CelestialBody): CelestialBody {
+  const turn = ({ x, y, z }: Vector3D): Vector3D => ({ x, y: -z, z: y });
+  return { ...body, position: turn(body.position), velocity: turn(body.velocity) };
+}
 
 /**
  * Computes the six classical orbital elements of `body` relative to
@@ -147,3 +157,31 @@ export function inferPrimaryBody(bodies: CelestialBody[]): CelestialBody | null 
 // `add` is re-exported for callers that build reference frames from these
 // elements (e.g. OrbitEllipse.tsx) without importing vector.ts directly.
 export { add };
+
+/**
+ * What `body` actually orbits: the smallest Hill sphere it sits in, or the
+ * system's primary if none. A moon's path about the Sun says little; its path
+ * about its planet is the orbit people mean.
+ */
+export function dominantBody(
+  body: CelestialBody,
+  bodies: readonly CelestialBody[],
+  primary: CelestialBody
+): CelestialBody {
+  let holder = primary;
+  let smallest = Infinity;
+  for (const candidate of bodies) {
+    // The Hill sphere only means something between very different masses: a
+    // star's equal partner is not its host, nor is Callisto Io's.
+    if (candidate.id === primary.id || candidate.mass > primary.mass * 0.2) continue;
+    if (candidate.mass < body.mass * 20) continue;
+    const reach =
+      length(sub(candidate.position, primary.position)) *
+      Math.cbrt(candidate.mass / (3 * primary.mass));
+    if (reach < smallest && length(sub(body.position, candidate.position)) < reach) {
+      smallest = reach;
+      holder = candidate;
+    }
+  }
+  return holder;
+}

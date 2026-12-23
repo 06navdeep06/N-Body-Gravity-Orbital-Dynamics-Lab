@@ -10,7 +10,7 @@
  * is exactly what you load.
  */
 
-import { Dices, Shuffle, X } from "lucide-react";
+import { Shuffle } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SystemState } from "@/lib/physics/types";
 import {
@@ -23,8 +23,10 @@ import {
   generateSolarSystem,
   type SolarSystemParams,
 } from "@/lib/procedural/solar-system-generator";
+import { openCustomSystem } from "@/lib/presets/open-scenario";
 import { useSimulationStore } from "@/lib/stores/simulation-store";
-import { useTimelineStore } from "@/lib/stores/timeline-store";
+import { Segmented, Slider as RangeSlider, SwitchRow } from "./controls";
+import { Dialog } from "./Dialog";
 
 const PREVIEW_W = 340;
 const PREVIEW_H = 260;
@@ -50,23 +52,16 @@ function Slider({
   onChange: (v: number) => void;
   format?: (v: number) => string;
 }) {
-  const id = `proc-${label.replace(/\s+/g, "-").toLowerCase()}`;
   return (
-    <label htmlFor={id} className="flex items-center justify-between gap-2 text-[11px] text-zinc-300">
-      <span className="text-zinc-400">
-        {label}: <span className="font-mono text-zinc-200">{format ? format(value) : value}</span>
-      </span>
-      <input
-        id={id}
-        type="range"
-        min={min}
-        max={max}
-        step={step}
-        value={value}
-        onChange={(e) => onChange(Number(e.target.value))}
-        className="w-32"
-      />
-    </label>
+    <RangeSlider
+      label={label}
+      value={value}
+      min={min}
+      max={max}
+      step={step}
+      display={format ? format(value) : String(value)}
+      onChange={onChange}
+    />
   );
 }
 
@@ -105,17 +100,13 @@ function drawPreview(canvas: HTMLCanvasElement, state: SystemState): void {
   ctx.globalAlpha = 1;
 
   ctx.fillStyle = "rgba(180,190,210,0.85)";
-  ctx.font = "9px monospace";
+  ctx.font = "11px sans-serif";
   ctx.fillText(`${bodies.length.toLocaleString()} bodies · extent ${maxR.toFixed(0)}`, 6, PREVIEW_H - 6);
 }
 
 export function ProceduralPanel() {
   const open = useSimulationStore((s) => s.proceduralPanelOpen);
   const setOpen = useSimulationStore((s) => s.setProceduralPanelOpen);
-  const setSystem = useSimulationStore((s) => s.setSystem);
-  const pause = useSimulationStore((s) => s.pause);
-  const clearTrails = useSimulationStore((s) => s.clearTrails);
-  const clearHistory = useTimelineStore((s) => s.clearHistory);
 
   const [tab, setTab] = useState<Tab>("galaxy");
   const [galaxy, setGalaxy] = useState<GalaxyParams>({ ...DEFAULT_GALAXY_PARAMS, bodyCount: 3000 });
@@ -139,10 +130,7 @@ export function ProceduralPanel() {
 
   const handleGenerate = () => {
     const state = tab === "galaxy" ? generateGalaxy(galaxy) : generateSolarSystem(system);
-    pause();
-    setSystem(state);
-    clearTrails();
-    clearHistory();
+    openCustomSystem(state);
     setOpen(false);
   };
 
@@ -153,27 +141,18 @@ export function ProceduralPanel() {
   };
 
   return (
-    <div
-      className="pointer-events-auto absolute inset-0 z-40 flex items-center justify-center overflow-y-auto bg-black/70 p-2 sm:p-6"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Procedural universe generator"
-    >
-      <div className="flex max-h-full w-full max-w-3xl overflow-hidden rounded-lg border border-zinc-700 bg-zinc-950 shadow-2xl">
-        <div className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto border-r border-zinc-800 p-3">
-          <div className="flex items-center gap-1">
-            {(["galaxy", "system"] as const).map((t) => (
-              <button
-                key={t}
-                onClick={() => setTab(t)}
-                className={`flex-1 rounded px-2 py-1 text-[11px] font-medium ${
-                  tab === t ? "bg-sky-600 text-white" : "bg-zinc-800 text-zinc-400 hover:text-zinc-200"
-                }`}
-              >
-                {t === "galaxy" ? "Galaxy" : "Star System"}
-              </button>
-            ))}
-          </div>
+    <Dialog title="Generate a system" onClose={() => setOpen(false)} className="sm:max-w-3xl">
+      <div className="flex min-h-0 overflow-y-auto max-sm:flex-col-reverse">
+        <div className="flex shrink-0 flex-col gap-2 border-line p-4 sm:w-72 sm:overflow-y-auto sm:border-r">
+          <Segmented
+            label="Kind of system"
+            value={tab}
+            onChange={setTab}
+            options={[
+              { id: "galaxy", label: "Galaxy" },
+              { id: "system", label: "Star system" },
+            ]}
+          />
 
           {tab === "galaxy" ? (
             <>
@@ -221,8 +200,8 @@ export function ProceduralPanel() {
                 max={60}
                 onChange={(v) => setGalaxy({ ...galaxy, diskScaleLength: v })}
               />
-              <p className="text-[10px] leading-relaxed text-zinc-500">
-                Velocities follow a flat rotation curve rather than Keplerian falloff — the
+              <p className="text-xs leading-relaxed text-zinc-500">
+                Velocities follow a flat rotation curve rather than Keplerian falloff, the
                 observational signature of a dark-matter halo. The halo itself is not simulated,
                 so the disk will relax over time.
               </p>
@@ -258,15 +237,12 @@ export function ProceduralPanel() {
                 onChange={(v) => setSystemParams({ ...system, moonProbability: v })}
                 format={(v) => `${(v * 100).toFixed(0)}%`}
               />
-              <label className="flex items-center justify-between text-[11px] text-zinc-300">
-                <span className="text-zinc-400">Asteroid belt</span>
-                <input
-                  type="checkbox"
-                  checked={system.includeAsteroidBelt}
-                  onChange={(e) => setSystemParams({ ...system, includeAsteroidBelt: e.target.checked })}
-                />
-              </label>
-              <p className="text-[10px] leading-relaxed text-zinc-500">
+              <SwitchRow
+                label="Asteroid belt"
+                checked={system.includeAsteroidBelt}
+                onChange={() => setSystemParams({ ...system, includeAsteroidBelt: !system.includeAsteroidBelt })}
+              />
+              <p className="text-xs leading-relaxed text-zinc-500">
                 Orbits use Titius-Bode-like geometric spacing with Rayleigh-distributed
                 eccentricities and inclinations. Moons are confined to a third of their planet&apos;s
                 Hill radius, beyond which they would not be stable.
@@ -274,7 +250,7 @@ export function ProceduralPanel() {
             </>
           )}
 
-          <label className="flex items-center justify-between gap-2 text-[11px] text-zinc-300">
+          <label className="flex items-center justify-between gap-2 text-xs text-zinc-300">
             <span className="text-zinc-400">Seed</span>
             <input
               type="number"
@@ -284,31 +260,24 @@ export function ProceduralPanel() {
                 if (tab === "galaxy") setGalaxy({ ...galaxy, seed });
                 else setSystemParams({ ...system, seed });
               }}
-              className="w-28 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-right font-mono text-[11px]"
+              className="w-28 rounded border border-zinc-700 bg-zinc-900 px-1.5 py-1 text-right font-mono text-xs"
             />
           </label>
         </div>
 
         <div className="flex min-w-0 flex-1 flex-col">
-          <div className="flex items-center justify-between border-b border-zinc-800 px-3 py-2">
-            <h3 className="text-sm font-semibold text-zinc-100">Procedural Universe</h3>
-            <button onClick={() => setOpen(false)} aria-label="Close generator" className="text-zinc-500 hover:text-zinc-200">
-              <X size={14} />
-            </button>
-          </div>
-
           <div className="flex flex-1 items-center justify-center p-4">
             <canvas
               ref={canvasRef}
               width={PREVIEW_W}
               height={PREVIEW_H}
-              className="rounded border border-zinc-800"
+              className="h-auto max-w-full rounded-lg max-sm:max-h-48"
               aria-label="Top-down preview of the generated system"
             />
           </div>
 
           <div className="flex items-center justify-between gap-2 border-t border-zinc-800 px-3 py-2">
-            <span className="font-mono text-[10px] text-zinc-500">
+            <span className="font-mono text-xs text-zinc-500">
               {preview ? `${preview.bodies.length.toLocaleString()} bodies` : "—"}
               {tab === "galaxy" && galaxy.bodyCount > 12000 && " (preview subsampled)"}
             </span>
@@ -322,15 +291,14 @@ export function ProceduralPanel() {
               </button>
               <button
                 onClick={handleGenerate}
-                className="flex items-center gap-1.5 rounded bg-sky-600 px-3 py-1.5 text-xs font-medium text-white hover:bg-sky-500"
+                className="flex items-center gap-1.5 rounded bg-zinc-100 px-3 py-1.5 text-[13px] font-medium text-zinc-950 hover:bg-white"
               >
-                <Dices size={12} />
                 Generate
               </button>
             </div>
           </div>
         </div>
       </div>
-    </div>
+    </Dialog>
   );
 }

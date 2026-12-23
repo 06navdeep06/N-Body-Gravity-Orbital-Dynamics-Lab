@@ -39,7 +39,7 @@ function BudgetBar({ budget }: { budget: FrameBudget }) {
           />
         ))}
       </div>
-      <div className="mt-1 flex flex-wrap gap-x-2 text-[9px] text-zinc-500">
+      <div className="mt-1 flex flex-wrap gap-x-2 text-xs text-zinc-500">
         {segments.map(([label, value, color]) => (
           <span key={label}>
             <span style={{ color }}>■</span> {label} {value.toFixed(1)}ms
@@ -81,12 +81,12 @@ export function PerformanceOverlay() {
 
   return (
     <div
-      className="pointer-events-auto absolute bottom-20 left-1/2 z-30 w-72 max-w-[calc(100vw-1rem)] sm:bottom-16 -translate-x-1/2 rounded-lg border border-zinc-700 bg-zinc-950/95 p-3 font-mono text-[10px] text-zinc-200 shadow-xl"
+      className="pointer-events-auto absolute bottom-20 left-1/2 z-30 w-72 max-w-[calc(100vw-1rem)] sm:bottom-16 -translate-x-1/2 rounded-lg border border-zinc-700 bg-zinc-950/95 p-3 font-mono text-xs text-zinc-200 shadow-xl"
       role="complementary"
       aria-label="Performance profiler"
     >
       <div className="mb-2 flex items-center justify-between">
-        <span className="font-semibold uppercase tracking-wide text-zinc-300">Profiler</span>
+        <span className="font-semibold text-zinc-300">Profiler</span>
         <button
           onClick={() => setVisible(false)}
           aria-label="Close profiler"
@@ -137,7 +137,7 @@ export function PerformanceOverlay() {
       <BudgetBar budget={budget} />
 
       {lastQualityChange && (
-        <p className="mt-2 text-[9px] leading-snug text-zinc-500">
+        <p className="mt-2 text-xs leading-snug text-zinc-500">
           last change → <span style={{ color: TIER_COLOR[lastQualityChange.tier] }}>{lastQualityChange.tier}</span>:{" "}
           {lastQualityChange.reason}
         </p>
@@ -148,7 +148,7 @@ export function PerformanceOverlay() {
           <button
             key={tier}
             onClick={() => profiler.forceQuality(tier)}
-            className={`flex-1 rounded px-1 py-0.5 text-[9px] ${
+            className={`flex-1 rounded px-1 py-0.5 text-xs ${
               quality === tier ? "bg-zinc-700 text-zinc-100" : "bg-zinc-900 text-zinc-400 hover:bg-zinc-800"
             }`}
           >
@@ -157,7 +157,7 @@ export function PerformanceOverlay() {
         ))}
       </div>
 
-      <p className="mt-2 text-[9px] text-zinc-600">Ctrl+Shift+P to toggle</p>
+      <p className="mt-2 text-xs text-zinc-500">Ctrl+Shift+P to toggle</p>
     </div>
   );
 }
